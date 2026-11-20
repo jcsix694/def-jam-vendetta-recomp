@@ -39,6 +39,7 @@ void installVendettaCageClimb(PS2Runtime &runtime);  // vendetta_cage_climb.cpp:
 void installVendettaCageSounds(PS2Runtime &runtime); // vendetta_cage_sounds.cpp: the cage's own recordings on its clips' frames
 void installVendettaMatchSpeed(PS2Runtime &runtime); // vendetta_matchspeed.cpp: the fight's speed (VENDETTA_MATCH_SPEED)
 void installVendettaRing(PS2Runtime &runtime);       // vendetta_ring.cpp: a mod arena's ring read from its arena.json (with config/patches.toml)
+void installVendettaWalls(PS2Runtime &runtime);      // vendetta_walls.cpp: a mod arena's walls read from its arena.json (with config/patches.toml)
 void installVendettaTestMatch(PS2Runtime &runtime);  // vendetta_testmatch.cpp: a test match from a file (--test-match)
 void installVendettaPictures(PS2Runtime &runtime);  // vendetta_pictures.cpp: pictures from mods' files (host images)
 void installVendettaWrestlers(PS2Runtime &runtime); // vendetta_wrestlers.cpp: new wrestlers from mods (after the animations)
@@ -598,6 +599,7 @@ namespace
         installVendettaCageSounds(runtime);
         installVendettaMatchSpeed(runtime);
         installVendettaRing(runtime);
+        installVendettaWalls(runtime);
         installVendettaTestMatch(runtime);
         installVendettaPictures(runtime);
         installVendettaWrestlers(runtime);

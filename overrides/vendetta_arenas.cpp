@@ -62,6 +62,7 @@
 #include "vendetta_mods.h"
 #include "vendetta_pictures.h"
 #include "vendetta_ring.h"
+#include "vendetta_walls.h"
 #include "vendetta_store.h"
 
 #include <algorithm>
@@ -353,6 +354,9 @@ namespace vendetta_arenas
             // arena.json's "ring": the fight's ring described; none = the game's own square
             bool hasRing = false;
             vendetta_ring::Ring ring;
+            // arena.json's "walls": the outside walls and extra walls on the floor; none = the game's own
+            bool hasWalls = false;
+            vendetta_walls::Walls walls;
         };
         std::vector<ModArena> g_modArenas;
         ModArena *g_current = nullptr; // the mod arena loaded now (its stand-in in the store), or none
@@ -4041,6 +4045,7 @@ namespace vendetta_arenas
             }
             const ModArena *ringFrom = g_current ? g_current : g_gameArena;
             vendetta_ring::setArena(ringFrom && ringFrom->hasRing ? &ringFrom->ring : nullptr);
+            vendetta_walls::setArena(ringFrom && ringFrom->hasWalls ? &ringFrom->walls : nullptr);
             g_originalSetUp(rdram, ctx, runtime);
         }
 
@@ -4146,6 +4151,8 @@ namespace vendetta_arenas
             }
             if (const vendetta_mods::Json *ring = json.find("ring"))
                 m.hasRing = vendetta_ring::parse(*ring, m.what, m.ring);
+            if (const vendetta_mods::Json *walls = json.find("walls"))
+                m.hasWalls = vendetta_walls::parse(*walls, m.what, m.walls);
             if (const vendetta_mods::Json *sounds = json.find("sounds"); sounds && sounds->isObject())
                 readSoundPieces(m, *sounds, base);
             else if (sounds)

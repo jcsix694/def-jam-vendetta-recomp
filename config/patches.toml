@@ -379,4 +379,15 @@ instructions = [
   { address = "0x0014dc00", value = "0x0c077e29" }, # jal 0x1DF8A4 (was sw $a0, 0x74($s1)): FUN_0014da00
   { address = "0x0014dc84", value = "0x0c077e29" }, # jal 0x1DF8A4 (was sw $a0, 0x74($s1)): FUN_0014da00
   { address = "0x0014684c", value = "0x0c077e2a" }, # jal 0x1DF8A8 (was sw $a0, 0x74($s3)): the team set-up FUN_00146518
+  # State 119, a tag partner walking back to its corner from the floor (FUN_00137b38): its four spots on the outside
+  # wall's line read the arena's walls from the store (overrides/vendetta_walls.cpp writes them at each match's start,
+  # the game's 77 when the arena's walls aren't moved): 0x07420000 right, +4 -left, +8 front, +0xC -back
+  { address = "0x00137d80", value = "0x3c010742" }, # lui $at, 0x0742 (was lui $at, 0x429A): the spot (77, 44)
+  { address = "0x00137d84", value = "0xc4200000" }, # lwc1 $f0, 0x0($at): right (was mtc1 $at, $f0)
+  { address = "0x00137da0", value = "0x3c010742" }, # lui $at, 0x0742 (was lui $at, 0xC29A): the spot (-44, -77)
+  { address = "0x00137da4", value = "0xc421000c" }, # lwc1 $f1, 0xC($at): -back (was mtc1 $at, $f1)
+  { address = "0x00137df0", value = "0x3c010742" }, # lui $at, 0x0742 (was lui $at, 0xC29A): the spot (-77, -44)
+  { address = "0x00137df4", value = "0xc4200004" }, # lwc1 $f0, 0x4($at): -left (was mtc1 $at, $f0)
+  { address = "0x00137e10", value = "0x3c010742" }, # lui $at, 0x0742 (was lui $at, 0x429A): the spot (44, 77)
+  { address = "0x00137e14", value = "0xc4210008" }, # lwc1 $f1, 0x8($at): front (was mtc1 $at, $f1)
 ]

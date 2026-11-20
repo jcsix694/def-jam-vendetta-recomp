@@ -46,6 +46,7 @@
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
 #include "vendetta_camera.h"
+#include "vendetta_walls.h"
 #include "runtime/ps2_host_settings.h"
 
 #include <algorithm>
@@ -249,26 +250,28 @@ namespace vendetta_camera
         // the offset (0, 0, distance) tilted
         V3 pos{aim.x, aim.y - distance * std::sin(tilt / 180.0f * kPi), aim.z + distance * std::cos(tilt / 180.0f * kPi)};
 
-        // 6. the arena
+        // 6. the arena (an arena's own outside walls moved: their limits, vendetta_walls.cpp)
+        float sideLeft = -rig.sideX, sideRight = rig.sideX, frontZ = rig.floorZ;
+        vendetta_walls::cameraLimits(sideLeft, sideRight, frontZ);
         const float groundAhead = (pos.y - lo.y) / degTan(tiltAbs + fov * 0.5f);
         float floorZ = pos.z - groundAhead;
-        if (floorZ > rig.floorZ)
+        if (floorZ > frontZ)
         {
-            const float shift = floorZ - rig.floorZ;
+            const float shift = floorZ - frontZ;
             aim.z -= shift;
             pos.z -= shift;
-            floorZ = rig.floorZ;
+            floorZ = frontZ;
         }
         const float halfWidth = (pos.z - floorZ) * degTan(fov * 0.5f) * rig.aspect;
-        if (pos.x + halfWidth > rig.sideX)
+        if (pos.x + halfWidth > sideRight)
         {
-            const float shift = rig.sideX - (pos.x + halfWidth);
+            const float shift = sideRight - (pos.x + halfWidth);
             aim.x += shift;
             pos.x += shift;
         }
-        if (pos.x - halfWidth < -rig.sideX)
+        if (pos.x - halfWidth < sideLeft)
         {
-            const float shift = -rig.sideX - (pos.x - halfWidth);
+            const float shift = sideLeft - (pos.x - halfWidth);
             aim.x += shift;
             pos.x += shift;
         }
@@ -431,8 +434,8 @@ namespace vendetta_camera
             return;
         }
         // the default style: the game's own camera (its routine as the last call: it returns to the caller itself),
-        // unless a cage match's team member waits outside
-        if (g_ownCamera && !vendetta_cage::anyoneWaiting(rdram))
+        // unless a cage match's team member waits outside or the arena's outside walls are moved (its limits)
+        if (g_ownCamera && !vendetta_cage::anyoneWaiting(rdram) && !vendetta_walls::moved())
         {
             g_original(rdram, ctx, runtime);
             return;

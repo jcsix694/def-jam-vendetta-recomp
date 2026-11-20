@@ -34,6 +34,10 @@ namespace vendetta_ring
     // The match going on: its ring's number of sides (its first corner at 90 degrees), or 0 for the game's own square
     int activeSides();
 
+    // The side a point on the floor is nearest, in the game's four (0 back, 1 right, 2 front, 3 left), as FUN_00130438
+    // answers in this match (on another shape of ring its four groups of the ring's sides)
+    int nearestBand(float x, float z);
+
     // A ring of another shape has its own corner pieces, in the High Poly post format (as 81-92): part 1000 + corner a
     // post, 1020 + corner a pad, 1040 + corner a turnbuckle (corners from 0, up to 16)
     constexpr int32_t kCornerPost = 1000, kCornerPad = 1020, kCornerTurnbuckle = 1040, kCornerRoom = 16;
