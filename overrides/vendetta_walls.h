@@ -14,9 +14,6 @@ namespace vendetta_walls
 {
     // The game's own outside wall: 77 from the middle on every side
     constexpr float kGameWall = 77.0f;
-    // The nearest an outside wall may stand (the game puts fighters on the floor at 46.5, and at 58 in front in its
-    // special scenes, each with a body 4.5 wide)
-    constexpr float kNearest = 51.0f, kNearestFront = 63.0f;
 
     // An extra wall on the floor: a line (a start and an end; built as a thin box) or a closed shape of 3 or more corners
     struct Extra
@@ -29,7 +26,10 @@ namespace vendetta_walls
     struct Walls
     {
         // the outside walls' distances from the middle: front +z (the fight camera's side), back -z, right +x, left -x
+        // (with corners: the box round them, for what knows only a rectangle)
         float front = kGameWall, back = kGameWall, left = kGameWall, right = kGameWall;
+        // the outside walls as a shape of corners round the ring (3 or more, x and z), or empty: the rectangle above
+        std::vector<std::pair<float, float>> corners;
         std::vector<Extra> extras;
     };
 

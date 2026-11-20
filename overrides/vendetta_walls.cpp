@@ -5,10 +5,13 @@
 // 0x29B530 front, 0x29B4E0 left, 77 from the middle, y 0-10.5, flags 0x81 / 0x82 / 0x84 / 0x88, permissions 0xA1) built
 // once at start-up and found by the fight's two wall searches (the edge push FUN_0012acc8 and the probe FUN_0012b600)
 // in the floor's lists, which hold them with the ring's outer side. An arena's "walls" gives its own:
-//   "walls": { "outside": { "front": 77, "back": 77, "left": 77, "right": 77 },
+//   "walls": { "outside": { "front": 77, "back": 77, "left": 77, "right": 77 }   (or { "corners": [[x, z], ...] }),
 //              "extra": [ { "name": "WALL 1", "line": [[50, 72], [72, 50]] },
 //                         { "name": "WALL 2", "corners": [[-68, -54], [-54, -54], [-54, -68], [-68, -68]] } ] }
-// The outside walls are a rectangle (each side its own distance; front is +z, the fight camera's side); an extra wall is
+// The outside walls are a rectangle (each side its own distance; front is +z, the fight camera's side) or a shape of 3 or
+// more corners round the middle (each side a wall facing in; what knows only a rectangle gets the box round it). How near
+// the ring a wall comes is the modder's: the game puts fighters down on the floor at 46.5 from the middle and, in two
+// story fights, at 55 / 58 in front, and a wall nearer than that pushes them out from it the first picture; an extra wall is
 // a line (built as a thin box, 2 x kLineHalf thick: a game wall stops a body from its front only, so a line is two faces
 // back to back) or a closed shape of corners, each side a wall facing out. They are built at each match's start in the
 // game's own record format, in the store's fixed area, and every list the two searches take that holds the game's
@@ -147,6 +150,62 @@ namespace vendetta_walls
             return bits;
         }
 
+        // A point inside a shape of corners (even-odd)
+        bool insideShape(const std::vector<std::pair<float, float>> &pts, float x, float z)
+        {
+            bool hit = false;
+            for (size_t i = 0, j = pts.size() - 1; i < pts.size(); j = i++)
+                if ((pts[i].second > z) != (pts[j].second > z) &&
+                    x < (pts[j].first - pts[i].first) * (z - pts[i].second) / (pts[j].second - pts[i].second) + pts[i].first)
+                    hit = !hit;
+            return hit;
+        }
+
+        bool crosses(std::pair<float, float> p1, std::pair<float, float> p2, std::pair<float, float> q1, std::pair<float, float> q2)
+        {
+            auto side = [](std::pair<float, float> a, std::pair<float, float> b, std::pair<float, float> c) {
+                return (b.first - a.first) * (c.second - a.second) - (b.second - a.second) * (c.first - a.first);
+            };
+            const float d1 = side(q1, q2, p1), d2 = side(q1, q2, p2), d3 = side(p1, p2, q1), d4 = side(p1, p2, q2);
+            return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) && ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+        }
+
+        // A shape of corners the outside walls can be: round the middle, no two sides crossing (how near the ring it comes
+        // is the modder's choice)
+        bool holdsRing(const std::vector<std::pair<float, float>> &pts)
+        {
+            if (!insideShape(pts, 0.0f, 0.0f))
+                return false;
+            const size_t n = pts.size();
+            for (size_t i = 0; i < n; ++i)
+            {
+                const auto &a = pts[i], &b = pts[(i + 1) % n];
+                for (size_t j = i + 2; j < n; ++j)
+                    if (!(i == 0 && j == n - 1) && crosses(a, b, pts[j], pts[(j + 1) % n]))
+                        return false;
+            }
+            return true;
+        }
+
+        // The box round a shape of corners: what knows only a rectangle (the camera, the move cameras, state 119) gets it
+        void boxRound(Walls &w)
+        {
+            if (w.corners.empty())
+                return;
+            float minX = 1e9f, maxX = -1e9f, minZ = 1e9f, maxZ = -1e9f;
+            for (const auto &p : w.corners)
+            {
+                minX = std::min(minX, p.first);
+                maxX = std::max(maxX, p.first);
+                minZ = std::min(minZ, p.second);
+                maxZ = std::max(maxZ, p.second);
+            }
+            w.left = -minX;
+            w.right = maxX;
+            w.back = -minZ;
+            w.front = maxZ;
+        }
+
         // The game's outside wall's corners on the line of each of the rectangle's four sides
         void outsideCorners(const Walls &w, float out[4][4])
         {
@@ -162,15 +221,33 @@ namespace vendetta_walls
             const float top = readFloat(rdram, game + 4u), bottom = readFloat(rdram, game + 0x1Cu);
             uint32_t at = kRecords;
             g_first = at;
-            float corners[4][4];
-            outsideCorners(g_walls, corners);
-            const float facing[4][2] = {{0.0f, 1.0f}, {-1.0f, 0.0f}, {0.0f, -1.0f}, {1.0f, 0.0f}};
-            for (int side = 0; side < 4; ++side, at += kRecordBytes)
-                putWall(rdram, at, corners[side][0], corners[side][1], corners[side][2], corners[side][3], top, bottom, facing[side][0],
-                        facing[side][1], Ps2FastRead16(rdram, kGameRecords[side] + 0x40u), Ps2FastRead16(rdram, kGameRecords[side] + 0x42u),
-                        Ps2FastRead32(rdram, kGameRecords[side] + 0x44u));
             const uint16_t kind = static_cast<uint16_t>(Ps2FastRead16(rdram, game + 0x42u) & 0xFFF0u);
             const uint32_t more = Ps2FastRead32(rdram, game + 0x44u);
+            if (g_walls.corners.empty())
+            {
+                float corners[4][4];
+                outsideCorners(g_walls, corners);
+                const float facing[4][2] = {{0.0f, 1.0f}, {-1.0f, 0.0f}, {0.0f, -1.0f}, {1.0f, 0.0f}};
+                for (int side = 0; side < 4; ++side, at += kRecordBytes)
+                    putWall(rdram, at, corners[side][0], corners[side][1], corners[side][2], corners[side][3], top, bottom, facing[side][0],
+                            facing[side][1], Ps2FastRead16(rdram, kGameRecords[side] + 0x40u),
+                            Ps2FastRead16(rdram, kGameRecords[side] + 0x42u), Ps2FastRead32(rdram, kGameRecords[side] + 0x44u));
+            }
+            else // a shape of corners: each side a wall facing in (numbered as the game's 30-33, then from 100)
+            {
+                const auto &pts = g_walls.corners;
+                float area = 0.0f;
+                for (size_t i = 0; i < pts.size(); ++i)
+                    area += pts[i].first * pts[(i + 1) % pts.size()].second - pts[(i + 1) % pts.size()].first * pts[i].second;
+                for (size_t i = 0; i < pts.size(); ++i, at += kRecordBytes)
+                {
+                    const auto &p = pts[i], &q = pts[(i + 1) % pts.size()];
+                    const float dx = q.first - p.first, dz = q.second - p.second, n = std::sqrt(dx * dx + dz * dz);
+                    const float fx = (area > 0.0f ? -dz : dz) / n, fz = (area > 0.0f ? dx : -dx) / n;
+                    putWall(rdram, at, p.first, p.second, q.first, q.second, top, bottom, fx, fz,
+                            static_cast<uint16_t>(i < 4u ? 30u + i : 100u + i), static_cast<uint16_t>(kind | stickInto(fx, fz)), more);
+                }
+            }
             int number = kFirstNumber;
             for (const Extra &e : g_walls.extras)
             {
@@ -204,7 +281,8 @@ namespace vendetta_walls
                 Ps2FastWrite32(rdram, r + 0x48u, r + kRecordBytes);
             if (g_log)
             {
-                std::cerr << "[walls] outside: front " << g_walls.front << ", back " << g_walls.back << ", left " << g_walls.left
+                std::cerr << "[walls] outside: " << (g_walls.corners.empty() ? "" : std::to_string(g_walls.corners.size()) + " corners, the box round them ")
+                          << "front " << g_walls.front << ", back " << g_walls.back << ", left " << g_walls.left
                           << ", right " << g_walls.right << "; " << g_walls.extras.size() << " extra walls, " << (g_end - g_first) / kRecordBytes
                           << " walls built" << std::endl;
                 for (uint32_t r = g_first; r < g_end; r += kRecordBytes)
@@ -233,6 +311,49 @@ namespace vendetta_walls
             if (a < -180.0f)
                 a += 360.0f;
             return a;
+        }
+
+        // The body's box kept inside a shape of corners: each side whose stretch the box is beside pushes it in along the
+        // side's inward normal when the box reaches past the side's line (the box moved on for the next side); the push
+        // replaces the ring's on an axis it moves, as the game's own wall numbers do
+        void keepInsideShape(float xmin, float xmax, float zmin, float zmax, float &ox, float &oz)
+        {
+            const auto &pts = g_walls.corners;
+            float area = 0.0f;
+            for (size_t i = 0; i < pts.size(); ++i)
+                area += pts[i].first * pts[(i + 1) % pts.size()].second - pts[(i + 1) % pts.size()].first * pts[i].second;
+            float sx = 0.0f, sz = 0.0f;
+            for (size_t i = 0; i < pts.size(); ++i)
+            {
+                const auto &a = pts[i], &b = pts[(i + 1) % pts.size()];
+                const float dx = b.first - a.first, dz = b.second - a.second, len = std::sqrt(dx * dx + dz * dz);
+                if (len <= 0.0f)
+                    continue;
+                const float tx = dx / len, tz = dz / len;
+                const float nx = area > 0.0f ? -tz : tz, nz = area > 0.0f ? tx : -tx; // in
+                // the box beside this side's stretch
+                const float t0 = a.first * tx + a.second * tz, t1 = t0 + len;
+                const float bt0 = std::min(xmin * tx, xmax * tx) + std::min(zmin * tz, zmax * tz);
+                const float bt1 = std::max(xmin * tx, xmax * tx) + std::max(zmin * tz, zmax * tz);
+                if (bt1 < t0 || bt0 > t1)
+                    continue;
+                const float line = nx * a.first + nz * a.second;
+                const float least = nx * (nx > 0.0f ? xmin : xmax) + nz * (nz > 0.0f ? zmin : zmax);
+                if (least < line)
+                {
+                    const float push = line - least;
+                    sx += nx * push;
+                    sz += nz * push;
+                    xmin += nx * push;
+                    xmax += nx * push;
+                    zmin += nz * push;
+                    zmax += nz * push;
+                }
+            }
+            if (sx != 0.0f)
+                ox = sx;
+            if (sz != 0.0f)
+                oz = sz;
         }
 
         // FUN_0012b7a0, a dive's landing outside, with the arena's outside walls (the game's own when they aren't moved).
@@ -282,17 +403,22 @@ namespace vendetta_walls
                     ox = -side - cx;
                 break;
             }
+            if (!g_walls.corners.empty())
+                keepInsideShape(xmin, xmax, zmin, zmax, ox, oz);
             const float right = g_walls.right, left = -g_walls.left, front = g_walls.front, back = -g_walls.back;
             const bool plusX = 0.0f <= cx;
             const bool plusZ = plusX ? 0.0f < cz : 0.0f <= cz;
-            if (plusX && right < xmax)
-                ox = right - xmax;
-            if (!plusX && xmin < left)
-                ox = left - xmin;
-            if (plusZ && front < zmax)
-                oz = front - zmax;
-            if (!plusZ && zmin < back)
-                oz = back - zmin;
+            if (g_walls.corners.empty())
+            {
+                if (plusX && right < xmax)
+                    ox = right - xmax;
+                if (!plusX && xmin < left)
+                    ox = left - xmin;
+                if (plusZ && front < zmax)
+                    oz = front - zmax;
+                if (!plusZ && zmin < back)
+                    oz = back - zmin;
+            }
             if (ox == 0.0f && oz == 0.0f)
             {
                 ctx->pc = getRegU32(ctx, 31);
@@ -348,23 +474,40 @@ namespace vendetta_walls
         if (!json.isObject())
             return bad("is not a list of the walls");
         Walls w;
-        if (const vendetta_mods::Json *outside = json.find("outside"))
+        const vendetta_mods::Json *outsideAt = json.find("outside");
+        const vendetta_mods::Json *shape = outsideAt && outsideAt->isObject() ? outsideAt->find("corners") : nullptr;
+        if (shape)
+        {
+            if (!shape->isArray() || shape->items.size() < 3u)
+                return bad("has outside walls of corners with fewer than 3 corners");
+            if (shape->items.size() > kMaxRecords / 2u)
+                return bad("has more outside corners than this version builds");
+            for (const vendetta_mods::Json &p : shape->items)
+            {
+                std::pair<float, float> at;
+                if (!point(p, at))
+                    return bad("has an outside corner that is not two numbers");
+                w.corners.push_back(at);
+            }
+            if (!holdsRing(w.corners))
+                return bad("has outside walls of corners that don't go round the middle, or whose sides cross");
+            boxRound(w);
+        }
+        else if (const vendetta_mods::Json *outside = json.find("outside"))
         {
             if (!outside->isObject())
                 return bad("has an \"outside\" that is not the four walls' distances");
             struct Side
             {
                 const char *name;
-                float *to, nearest;
-            } sides[] = {{"front", &w.front, kNearestFront}, {"back", &w.back, kNearest}, {"left", &w.left, kNearest},
-                         {"right", &w.right, kNearest}};
+                float *to;
+            } sides[] = {{"front", &w.front}, {"back", &w.back}, {"left", &w.left}, {"right", &w.right}};
             for (const Side &s : sides)
             {
                 if (!number(outside->find(s.name), *s.to))
                     return bad(std::string("has no number for the outside wall \"") + s.name + "\"");
-                if (*s.to < s.nearest)
-                    return bad(std::string("has the ") + s.name + " outside wall at " + std::to_string(*s.to) + ", nearer than " +
-                               std::to_string(static_cast<int>(s.nearest)) + " (fighters are put down on the floor up to there)");
+                if (*s.to <= 0.0f) // (how near the ring is the modder's choice; a wall must stand off the middle)
+                    return bad(std::string("has the ") + s.name + " outside wall at " + std::to_string(*s.to) + ", not off the middle");
             }
         }
         if (const vendetta_mods::Json *extra = json.find("extra"))
@@ -399,6 +542,7 @@ namespace vendetta_walls
                 records += x.line ? 4u : x.points.size();
                 w.extras.push_back(std::move(x));
             }
+            records += w.corners.size();
             if (records > kMaxRecords)
                 return bad("has more walls than this version builds (" + std::to_string(kMaxRecords) + " sides in all)");
         }
@@ -422,7 +566,8 @@ namespace vendetta_walls
         if (g_on)
         {
             g_walls = g_pending;
-            g_moved = g_walls.front != kGameWall || g_walls.back != kGameWall || g_walls.left != kGameWall || g_walls.right != kGameWall;
+            g_moved = !g_walls.corners.empty() || g_walls.front != kGameWall || g_walls.back != kGameWall || g_walls.left != kGameWall ||
+                      g_walls.right != kGameWall;
             g_on = g_moved || !g_walls.extras.empty();
         }
         if (g_ok)
@@ -485,6 +630,8 @@ namespace vendetta_walls
     bool pastOutside(float x, float z)
     {
         const Walls &w = g_moved ? g_walls : Walls{};
+        if (!w.corners.empty())
+            return !insideShape(w.corners, x, z);
         return x > w.right || x < -w.left || z > w.front || z < -w.back;
     }
 
