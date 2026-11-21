@@ -1,5 +1,6 @@
-// Def Jam Vendetta (USA, SLUS-20639) - the cage match's menu: Choose Match's second step (MATCH TYPE, NORMAL or CAGE
-// MATCH, and the match's ways to win), and the choice put into the match's rule word at Battle's match set-up.
+// Def Jam Vendetta (USA, SLUS-20639) - the cage match's menu: Choose Match's second step (MATCH TYPE, NORMAL, CAGE
+// MATCH or HELL IN A CELL, and the match's ways to win), and the choice put into the match's rule word at Battle's match
+// set-up.
 // Copied into ps2xRuntime/src/runner/ by tools/sync_generated.py; edit this file in the repo's overrides/ folder.
 //
 // Choose Match is one routine, FUN_0014da00(front end), run once a picture: input (left / right move the battle type
@@ -30,6 +31,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
+#include "vendetta_cell.h"
 #include "vendetta_store.h"
 
 #include <algorithm>
@@ -107,10 +109,11 @@ namespace vendetta_cage_menu
     const Row kNormalRows[] = {kMatchType, kPin, kSubmission, kTko, kRopeBreaks};
     // (SUBMISSION last: the words before it keep their places in the store's area)
     // (TORNADO TAG last: the same)
+    // (HELL IN A CELL last: the same)
     enum Word { kWordMatchType, kWordNormal, kWordCage, kWordEscape, kWordPin, kWordTko, kWordRopeBreaks, kWordEmpty,
-                kWordSubmission, kWordTornado, kWords };
+                kWordSubmission, kWordTornado, kWordCell, kWords };
     const char *const kWordText[kWords] = {"MATCH TYPE", "NORMAL", "CAGE MATCH", "ESCAPE", "PIN", "TKO", "ROPE BREAKS", "",
-                                           "SUBMISSION", "TORNADO TAG"};
+                                           "SUBMISSION", "TORNADO TAG", "HELL IN A CELL"};
     const Word kRowLabel[kRows] = {kWordMatchType, kWordEscape, kWordPin, kWordSubmission, kWordTko, kWordRopeBreaks};
 
     PS2Runtime::RecompiledFunction g_original = nullptr, g_originalBackFrom = nullptr, g_originalSetUp = nullptr,
@@ -130,23 +133,43 @@ namespace vendetta_cage_menu
         r.tornado = true;
         return r;
     }
+    // Hell in a Cell: a normal match's ways to win (all on: the user's defaults), the cell
+    vendetta_cage::Rules cellDefaults()
+    {
+        vendetta_cage::Rules r = vendetta_cage::normalRules();
+        r.cell = true;
+        return r;
+    }
     vendetta_cage::Rules g_cageChoice = cageDefaults();
     vendetta_cage::Rules g_normalChoice = vendetta_cage::normalRules();
     vendetta_cage::Rules g_tornadoChoice = tornadoDefaults();
-    // MATCH TYPE's values, left to right: NORMAL, TORNADO TAG (the tag battle type only), CAGE MATCH
-    enum Type { kTypeNormal, kTypeTornado, kTypeCage };
+    vendetta_cage::Rules g_cellChoice = cellDefaults();
+    // MATCH TYPE's values, left to right: NORMAL, TORNADO TAG (the tag battle type only), CAGE MATCH, HELL IN A CELL
+    enum Type { kTypeNormal, kTypeTornado, kTypeCage, kTypeCell };
     int g_type = kTypeNormal;
     uint32_t g_battleType = 0; // the battle type the second step is for (front end +0x10: 2 tag)
     constexpr uint32_t kTagBattle = 2u;
-    bool g_cageType = false;   // (g_type == kTypeCage, kept in step with it)
+    bool g_cageType = false;   // (g_type == kTypeCage, kept in step with it: the cage's rows, with ESCAPE)
     vendetta_cage::Rules &choice()
     {
-        return g_type == kTypeCage ? g_cageChoice : g_type == kTypeTornado ? g_tornadoChoice : g_normalChoice;
+        return g_type == kTypeCage ? g_cageChoice : g_type == kTypeCell ? g_cellChoice : g_type == kTypeTornado ? g_tornadoChoice
+                                                                                                             : g_normalChoice;
     }
     // the match types this battle type offers, in order
-    int typeCount() { return g_battleType == kTagBattle ? 3 : 2; }
-    int typePlace() { return g_type == kTypeNormal ? 0 : g_type == kTypeCage ? typeCount() - 1 : 1; }
-    int typeAt(int place) { return place <= 0 ? kTypeNormal : place >= typeCount() - 1 ? kTypeCage : kTypeTornado; }
+    int typeCount() { return g_battleType == kTagBattle ? 4 : 3; }
+    int typeAt(int place)
+    {
+        const int tag[4] = {kTypeNormal, kTypeTornado, kTypeCage, kTypeCell}, other[3] = {kTypeNormal, kTypeCage, kTypeCell};
+        place = std::clamp(place, 0, typeCount() - 1);
+        return g_battleType == kTagBattle ? tag[place] : other[place];
+    }
+    int typePlace()
+    {
+        for (int place = 0; place < typeCount(); ++place)
+            if (typeAt(place) == g_type)
+                return place;
+        return 0;
+    }
     void setType(int type)
     {
         g_type = type;
@@ -234,7 +257,8 @@ namespace vendetta_cage_menu
     uint32_t valueText(int row)
     {
         if (kindAt(row) == kMatchType)
-            return g_word[g_type == kTypeCage ? kWordCage : g_type == kTypeTornado ? kWordTornado : kWordNormal];
+            return g_word[g_type == kTypeCage ? kWordCage : g_type == kTypeCell ? kWordCell : g_type == kTypeTornado ? kWordTornado
+                                                                                                                     : kWordNormal];
         if (kindAt(row) == kRopeBreaks)
             return choice().ropeBreaksOn() ? kOn : kOff; // what the match will do: OFF while the row is dimmed
         return *value(row) ? kOn : kOff;
@@ -244,7 +268,7 @@ namespace vendetta_cage_menu
     {
         auto onOff = [](bool b) { return b ? "on" : "off"; };
         if (!r.cage)
-            return std::string(r.tornado ? "TORNADO TAG (pin " : "NORMAL (pin ") + onOff(r.pin) + ", submission " + onOff(r.submission) + ", TKO " +
+            return std::string(r.cell ? "HELL IN A CELL (pin " : r.tornado ? "TORNADO TAG (pin " : "NORMAL (pin ") + onOff(r.pin) + ", submission " + onOff(r.submission) + ", TKO " +
                    onOff(r.tko) + ", rope breaks " + onOff(r.ropeBreaksOn()) + ")";
         return std::string("CAGE MATCH (escape ") + onOff(r.escape) + ", pin " + onOff(r.pin) + ", submission " + onOff(r.submission) +
                ", TKO " + onOff(r.tko) + ", rope breaks " + onOff(r.ropeBreaksOn()) + ")";
@@ -541,6 +565,7 @@ namespace vendetta_cage_menu
                 out += (out.empty() ? "" : ", ") + std::string(name);
         };
         add(word & vendetta_cage::kRuleCage, "cage");
+        add(word & vendetta_cage::kRuleCell, "hell in a cell");
         add(word & vendetta_cage::kRuleEscape, "escape");
         add(word & vendetta_cage::kRuleTornado, "tornado tag");
         add(word & vendetta_cage::kRuleKO, "KOs");
@@ -583,6 +608,12 @@ namespace vendetta_cage_menu
                 word &= ~kRuleRopeBreaks;
             if (rules.tornado && kind == 2u) // tornado tag: both partners in the ring, no tags; the cage's tag intros
                 word |= kRuleTagBothIn | kRuleTornado;
+            if (rules.cell) // Hell in a Cell; tag: both partners in the ring, no tags (the user's choice, as the cage)
+            {
+                word |= kRuleCell;
+                if (kind == 2u)
+                    word |= kRuleTagBothIn;
+            }
             if (word != before)
                 Ps2FastWrite16(rdram, kMatch + 4u, word);
         }
@@ -621,6 +652,7 @@ namespace vendetta_cage_menu
                   << ", kind " << hex(Ps2FastRead8(rdram, kMatch + 6u), 2) << ", rule word " << hex(word, 4) << " ("
                   << ruleNames(word) << ")" << std::endl;
         vendetta_cage::matchStarting();
+        vendetta_cell::matchStarting(rdram);
         vendetta_cage::prepareDraw(rdram, *runtime);
         vendetta_cage::climbMatchStarting(rdram, *runtime);
         g_originalInit(rdram, ctx, runtime);

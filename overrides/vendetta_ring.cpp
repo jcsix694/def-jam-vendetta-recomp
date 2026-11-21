@@ -15,6 +15,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
+#include "vendetta_cell.h"
 #include "vendetta_mods.h"
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
@@ -740,10 +741,13 @@ namespace vendetta_ring
         }
 
         // every list the two wall searches take, this ring's (or the game's own), with the arena's walls in place of the
-        // game's outside wall (vendetta_walls.cpp), then a cage match's (vendetta_cage.cpp)
+        // game's outside wall (vendetta_walls.cpp), then a cage match's (vendetta_cage.cpp), then a Hell in a Cell's: the
+        // cell's faces on the fighter's side (vendetta_cell.cpp)
         uint32_t mapList(uint8_t *rdram, uint32_t fighter, uint32_t list)
         {
-            return vendetta_cage::walls(rdram, fighter, list, vendetta_walls::floorList(rdram, ringList(rdram, fighter, list)));
+            return vendetta_cell::walls(rdram, fighter, list,
+                                        vendetta_cage::walls(rdram, fighter, list,
+                                                             vendetta_walls::floorList(rdram, ringList(rdram, fighter, list))));
         }
 
         // ------------------------------------------------------------------ corner moves
@@ -3132,7 +3136,8 @@ namespace vendetta_ring
             for (const uint32_t wall : {getRegU32(ctx, 23), getRegU32(ctx, 30)})
                 if ((g_active && wall >= kWallRecords && wall < g_wallsEnd && std::fabs(readFloat(rdram, wall + 0x30u)) > 0.01f &&
                      std::fabs(readFloat(rdram, wall + 0x38u)) > 0.01f) ||
-                    vendetta_walls::slanted(rdram, wall)) // an arena's turned extra wall too
+                    vendetta_walls::slanted(rdram, wall) || // an arena's turned extra wall too
+                    vendetta_cell::slanted(rdram, wall))    // and the six-sided cell's slanted sides
                     bits |= 0xFu;
             const uint64_t allowed = bits & GPR_U64(ctx, 3);
             SET_GPR_U64(ctx, 3, allowed);

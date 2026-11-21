@@ -17,6 +17,8 @@ namespace vendetta_cage
     struct Rules
     {
         bool cage = false;
+        bool cell = false;          // Hell in a Cell (vendetta_cell.cpp): a normal match's ways to win, the cell round
+                                    // the floor, tag partners both in the ring; never cage, never escape
         bool tornado = false;       // a tornado tag match (tag only): both partners in the ring, no tags (rule bit 0x20)
         bool escape = true;         // climbing out of the cage wins
         bool pin = false;           // pins win (rule bit 0x4)
@@ -34,6 +36,7 @@ namespace vendetta_cage
     {
         Rules r;
         r.cage = false;
+        r.cell = false;
         r.tornado = false;
         r.escape = false;
         r.pin = r.submission = r.tko = true;
@@ -48,6 +51,9 @@ namespace vendetta_cage
     constexpr uint16_t kRuleKO = 0x0001u, kRuleSubmission = 0x0002u, kRulePin = 0x0004u, kRuleRopeBreaks = 0x0010u,
                        kRuleTagBothIn = 0x0020u; // with match kind 2: both partners start in the ring, no tags
     constexpr uint16_t kRuleCage = 0x8000u, kRuleEscape = 0x4000u;
+    // Hell in a Cell (vendetta_cell.cpp): a bit of its own, so nothing that keeps a cage match's fighters in the ring
+    // (all of it tests kRuleCage) runs in a cell
+    constexpr uint16_t kRuleCell = 0x1000u;
     // Battle's tornado tag (with kRuleTagBothIn): Story's tag fights have both partners in too but not this, so only
     // Battle's tornado tag gets the tag cage match's intros (vendetta_cage_intros.cpp)
     constexpr uint16_t kRuleTornado = 0x2000u;

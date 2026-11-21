@@ -253,8 +253,11 @@ namespace vendetta_testmatch
             out.rules = vendetta_cage::Rules{}, out.rules.cage = true;
         else if (type && type->isString() && type->text == "tornado")
             out.rules.tornado = true; // a tag match's tornado tag (its ways to win as a normal match's: "normal")
+        else if (type && type->isString() && type->text == "cell")
+            out.rules.cell = true; // Hell in a Cell (its ways to win as a normal match's: "normal")
         else if (type && !(type->isString() && type->text == "normal"))
-            std::cerr << "[testmatch] \"match type\" is \"normal\", \"tornado\" or \"cage\": a normal match" << std::endl;
+            std::cerr << "[testmatch] \"match type\" is \"normal\", \"tornado\", \"cage\" or \"cell\": a normal match"
+                      << std::endl;
         if (const auto *cage = json.find("cage"); out.rules.cage && cage && cage->isObject())
         {
             out.rules.escape = flag(cage->find("escape"), out.rules.escape);

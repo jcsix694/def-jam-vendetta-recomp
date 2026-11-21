@@ -20,11 +20,17 @@
 // the setup copies from standard\cage\), made from a Blender model
 // (the polygons in the game's units, their texture places, the textures; the textures drawn at 4 times their size so
 // paraLLEl-GS samples them with mipmaps). Without the file the cage built here is drawn.
+// Hell in a Cell's cell (vendetta_cell.cpp) is drawn the same way from its own model, cell4.vcage / cell6.vcage in the
+// cell's folder (no cell is built here: without its file nothing is drawn): each side at the cell's own distance (the
+// six-sided cell's slanted sides nearer than its front and back), and its roof (the file's version 3 marks the roof's
+// polygons) fading away as the fight camera rises to the roof's height, so a fight on the floor behind the ring, which
+// the camera watches from high up, is seen through it.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
 #include "vendetta_cage.h"
 #include "vendetta_cage_file.h"
+#include "vendetta_cell.h"
 #include "vendetta_gsdraw.h"
 #include "vendetta_ring.h"
 
@@ -82,6 +88,7 @@ namespace vendetta_cage_draw
         float shade = 1.0f;  // a face's own light
         bool upright = false; // an upright tube: fades as the camera comes near it, as the game's ring posts
         bool door = false;    // part of the door's leaf: turned about the hinges as the door swings
+        bool roof = false;    // part of a cell's roof: no side of its own, faded as the camera rises to it
         float cx = 0.0f, cz = 0.0f;
     };
 
@@ -90,6 +97,9 @@ namespace vendetta_cage_draw
     int g_sides = 0;
     float g_normal[16][2] = {}, g_middle[16][2] = {};
     float g_plane = kFrame; // the walls' plane from the middle: the model's wires at cage.json's walls, our own cage's at kFrame
+    float g_planeOf[16] = {}; // each side's own (a cage's all g_plane; the six-sided cell's slanted sides nearer)
+    bool g_cell = false;      // the structure being drawn is a cell's (else a cage's)
+    float g_roofTop = 0.0f;   // a cell's roof's height
     float g_matrix[16] = {};
     bool g_haveMatrix = false, g_imagesMade = false, g_toldMatch = false;
     // the last picture's camera, kept after the picture (g_matrix is let go once drawn) for the fight's own code, which
@@ -101,6 +111,8 @@ namespace vendetta_cage_draw
     GSGpuRenderer *gpu() { return g_runtime ? g_runtime->gs().gpuRendererForSettings() : nullptr; }
     float readF(uint8_t *rdram, uint32_t a) { float f; std::memcpy(&f, rdram + (a & PS2_RAM_MASK), 4); return f; }
     bool cageMatch(uint8_t *rdram) { return (Ps2FastRead16(rdram, kRuleWord) & vendetta_cage::kRuleCage) != 0u; }
+    // a cage or a cell stands in this match: something to draw
+    bool drawnMatch(uint8_t *rdram) { return cageMatch(rdram) || vendetta_cell::cellMatch(rdram); }
 
     // ---- the two pictures, made once a run
 
@@ -200,11 +212,12 @@ namespace vendetta_cage_draw
         bool hasDoor = false;      // the file marks a door: its leaf's pieces, and on the floor plan the hinges' line
         float hinge[2] = {}, latch[2] = {}; // (x, z) and the leaf's other end when shut
     };
-    Model g_models[2]; // 0 the square, 1 six sides
+    Model g_models[2];     // 0 the square, 1 six sides
+    Model g_cellModels[2]; // a cell's: the same
     float g_doorOpen = 0.0f; // 0 shut .. 1 open: the leaf turned 90 degrees outward about its hinges
     bool g_doorToOpen = false;  // where it is swinging to, and how much a picture
     float g_doorStep = 1.0f / 30.0f;
-    bool g_modelsRead = false, g_modelImagesMade = false;
+    bool g_modelsRead = false, g_cellModelsRead = false, g_modelImagesMade = false, g_cellImagesMade = false;
 
     uint32_t log2of(uint32_t v)
     {
@@ -214,9 +227,10 @@ namespace vendetta_cage_draw
         return n;
     }
 
-    // a .vcage file: "VCAG", the version (1 or 2), the pictures {name[32], width, height, flags (1 see-through), RGBA
+    // a .vcage file: "VCAG", the version (1 to 3), the pictures {name[32], width, height, flags (1 see-through), RGBA
     // (alpha 0-128)}, the polygons {picture, n, n x (x, y, z, s, t)}; version 2 then has the door: how many of the
-    // polygons are its leaf, their numbers, and the hinges' and the latch's (x, z)
+    // polygons are its leaf, their numbers, and the hinges' and the latch's (x, z); version 3 then the roof: how many of
+    // the polygons are a cell's roof, their numbers
     bool readModel(const std::filesystem::path &path, Model &m, uint32_t firstId)
     {
         std::ifstream in(path, std::ios::binary);
@@ -230,7 +244,7 @@ namespace vendetta_cage_draw
         char magic[4] = {};
         in.read(magic, 4);
         const uint32_t version = std::memcmp(magic, "VCAG", 4) == 0 ? u32() : 0u;
-        if (version != 1u && version != 2u)
+        if (version < 1u || version > 3u)
             return false;
         const uint32_t images = u32();
         if (images == 0u || images > 8u)
@@ -301,38 +315,67 @@ namespace vendetta_cage_draw
                 for (size_t k = 0; k < m.pieces.size(); ++k)
                     m.pieces[k].door = leaf[pieceOf[k]] != 0;
         }
+        if (version >= 3u && in)
+        {
+            const uint32_t count = u32();
+            if (!in || count > polys)
+                return false;
+            std::vector<uint8_t> roof(polys, 0);
+            for (uint32_t i = 0; i < count; ++i)
+                if (const uint32_t n = u32(); n < polys)
+                    roof[n] = 1;
+            for (size_t k = 0; k < m.pieces.size(); ++k)
+                m.pieces[k].roof = roof[pieceOf[k]] != 0;
+        }
         m.ok = static_cast<bool>(in);
         return m.ok;
     }
 
-    void readModels()
+    // a cage's models (read once a run), or a cell's (read for every cell match, so a changed file is seen)
+    void readModels(bool cell = false)
     {
-        if (g_modelsRead)
+        bool &read = cell ? g_cellModelsRead : g_modelsRead;
+        if (read && !cell)
             return;
-        g_modelsRead = true;
-        const std::filesystem::path folder = vendetta_cage::cageFolder();
-        const char *names[2] = {"cage4.vcage", "cage6.vcage"};
+        read = true;
+        const std::filesystem::path folder = cell ? vendetta_cell::cellFolder() : vendetta_cage::cageFolder();
+        const char *cageNames[2] = {"cage4.vcage", "cage6.vcage"}, *cellNames[2] = {"cell4.vcage", "cell6.vcage"};
         for (int i = 0; i < 2; ++i)
         {
-            Model &m = g_models[i];
-            if (readModel(folder / names[i], m, 0x52000010u + 0x10u * i))
-                std::cerr << "[cage] the cage's model for " << (i ? "six sides" : "the square") << ": " << m.images.size()
-                          << " pictures, " << m.pieces.size() << " pieces" << (m.hasDoor ? ", a door" : ", no door marked")
-                          << " (" << (folder / names[i]).string() << ")" << std::endl;
+            Model &m = cell ? g_cellModels[i] : g_models[i];
+            m = Model{};
+            const std::filesystem::path path = folder / (cell ? cellNames[i] : cageNames[i]);
+            if (readModel(path, m, (cell ? 0x52000030u : 0x52000010u) + 0x10u * i))
+            {
+                size_t roof = 0;
+                for (const Piece &p : m.pieces)
+                    roof += p.roof ? 1u : 0u;
+                std::cerr << (cell ? "[cell] the cell's" : "[cage] the cage's") << " model for " << (i ? "six sides" : "the square")
+                          << ": " << m.images.size() << " pictures, " << m.pieces.size() << " pieces"
+                          << (m.hasDoor ? ", a door" : ", no door marked")
+                          << (cell ? ", " + std::to_string(roof) + " of the roof" : std::string()) << " (" << path.string() << ")"
+                          << std::endl;
+            }
             else
+            {
                 m = Model{};
+                if (cell)
+                    std::cerr << "[cell] no cell model at " << path.string() << ": that ring's cell isn't drawn" << std::endl;
+            }
         }
     }
 
     // the models' pictures at 4 times their size (the HD path: mipmaps, no shimmer), made once a run in a loading screen
-    void makeModelImages()
+    // a cage's once a run; a cell's for every cell match (its models read again)
+    void makeModelImages(bool cell = false)
     {
         GSGpuRenderer *r = gpu();
-        if (g_modelImagesMade || !r)
+        bool &made = cell ? g_cellImagesMade : g_modelImagesMade;
+        if ((made && !cell) || !r)
             return;
-        g_modelImagesMade = true;
+        made = true;
         bool any = false;
-        for (Model &m : g_models)
+        for (Model &m : cell ? g_cellModels : g_models)
             for (size_t i = 0; m.ok && i < m.images.size(); ++i)
             {
                 const uint32_t w = m.widths[i], h = m.heights[i], k = 4u;
@@ -414,6 +457,62 @@ namespace vendetta_cage_draw
             }
     }
 
+    // a cell: its model's pieces, each given the cell's side it faces (no cell is built here)
+    void buildCell(int ringSides)
+    {
+        const auto outline = vendetta_cell::outline(ringSides);
+        g_sides = static_cast<int>(std::min<size_t>(outline.size(), 16u));
+        for (int k = 0; k < g_sides; ++k)
+        {
+            const auto &p = outline[k], &q = outline[(k + 1) % g_sides];
+            const float dx = q.first - p.first, dz = q.second - p.second, len = std::sqrt(dx * dx + dz * dz);
+            g_normal[k][0] = dz / len, g_normal[k][1] = -dx / len; // anticlockwise: out of the cell
+            g_planeOf[k] = p.first * g_normal[k][0] + p.second * g_normal[k][1];
+            g_middle[k][0] = (p.first + q.first) * 0.5f, g_middle[k][1] = (p.second + q.second) * 0.5f;
+        }
+        g_plane = vendetta_cell::numbers().walls;
+        g_roofTop = vendetta_cell::numbers().height;
+        const Model &model = g_cellModels[ringSides == 6 ? 1 : 0];
+        if (!model.ok)
+        {
+            std::cerr << "[cell] no model for this ring's cell: nothing drawn" << std::endl;
+            return;
+        }
+        g_images = model.images;
+        g_pieces = model.pieces;
+        for (Piece &p : g_pieces)
+        {
+            if (p.roof)
+            {
+                p.side = p.sideB = -1;
+                continue;
+            }
+            int best = 0, second = 1;
+            float by[16];
+            for (int k = 0; k < g_sides; ++k)
+                by[k] = p.cx * g_normal[k][0] + p.cz * g_normal[k][1] - g_planeOf[k];
+            for (int k = 0; k < g_sides; ++k)
+                if (by[k] > by[best])
+                    best = k;
+            second = best == 0 ? 1 : 0;
+            for (int k = 0; k < g_sides; ++k)
+                if (k != best && by[k] > by[second])
+                    second = k;
+            p.side = best;
+            p.sideB = by[best] - by[second] < 2.0f ? second : -1;
+            // a post's face (narrow across the floor, tall): fades as the camera comes near it, as the game's ring posts
+            float lo[3] = {1e9f, 1e9f, 1e9f}, hi[3] = {-1e9f, -1e9f, -1e9f};
+            for (int i = 0; i < p.n; ++i)
+                for (int a = 0; a < 3; ++a)
+                {
+                    const float v = a == 0 ? p.p[i].x : a == 1 ? p.p[i].y : p.p[i].z;
+                    lo[a] = std::min(lo[a], v), hi[a] = std::max(hi[a], v);
+                }
+            p.upright = std::hypot(hi[0] - lo[0], hi[2] - lo[2]) < 3.0f && hi[1] - lo[1] > 10.0f;
+        }
+        std::cerr << "[cell] the cell drawn from its model: " << g_sides << " sides, " << g_pieces.size() << " pieces" << std::endl;
+    }
+
     void build()
     {
         g_pieces.clear();
@@ -421,6 +520,11 @@ namespace vendetta_cage_draw
         const int ringSides = vendetta_ring::activeSides();
         g_sides = ringSides > 0 ? ringSides : 4;
         g_builtSides = ringSides;
+        if (g_cell)
+        {
+            buildCell(ringSides);
+            return;
+        }
         const float firstAngle = ringSides > 0 ? 90.0f : 135.0f, pi = 3.14159265358979f;
         const float toCorner = 1.0f / std::cos(pi / g_sides);
         auto corner = [&](int k, float d, float y) {
@@ -459,10 +563,12 @@ namespace vendetta_cage_draw
                 p.sideB = dots[best] - dots[second] < 2.0f ? second : -1;
             }
             g_plane = vendetta_cage::cageFile().numbers.walls;
+            std::fill(std::begin(g_planeOf), std::end(g_planeOf), g_plane);
             std::cerr << "[cage] the cage drawn from its model: " << g_sides << " sides, " << g_pieces.size() << " pieces"
                       << std::endl;
             return;
         }
+        std::fill(std::begin(g_planeOf), std::end(g_planeOf), g_plane);
         g_images = {{kSteelImage, kSteelTbp, tex0(kSteelTbp, 6, 6), false}, {kMeshImage, kMeshTbp, tex0(kMeshTbp, 6, 6), true}};
         const float meshTop = topOfCage() - kTrussDepth;
         for (int k = 0; k < g_sides; ++k)
@@ -628,24 +734,30 @@ namespace vendetta_cage_draw
 
     void draw(uint8_t *rdram)
     {
-        if (!cageMatch(rdram) || !g_haveMatrix || !gpu())
+        if (!drawnMatch(rdram) || !g_haveMatrix || !gpu())
             return;
         if (!g_imagesMade)
             makeImages(rdram);
-        if (g_builtSides != vendetta_ring::activeSides() || g_pieces.empty())
+        if (g_builtSides != vendetta_ring::activeSides() || (g_pieces.empty() && !g_cell))
             build();
         g_haveMatrix = false;
+        if (g_pieces.empty())
+            return;
 
         // which sides face the camera (across the floor): the camera outside the walls' plane. off: how far outside it
-        const float eyeX = readF(rdram, kCameraEye), eyeZ = readF(rdram, kCameraEye + 8u);
+        const float eyeX = readF(rdram, kCameraEye), eyeY = readF(rdram, kCameraEye + 4u), eyeZ = readF(rdram, kCameraEye + 8u);
         bool facing[16] = {};
         float off[16] = {};
         for (int k = 0; k < g_sides; ++k)
         {
-            off[k] = eyeX * g_normal[k][0] + eyeZ * g_normal[k][1] - g_plane;
+            off[k] = eyeX * g_normal[k][0] + eyeZ * g_normal[k][1] - g_planeOf[k];
             facing[k] = off[k] > 0.0f;
         }
         auto alphaOf = [&](const Piece &p) {
+            if (p.roof)
+                // a cell's roof: all of it with the camera 12 or more under it, fading as the camera rises, gone 3 over
+                // it (a fight on the floor behind the ring is watched from up there)
+                return static_cast<int>(kSolid * std::clamp((g_roofTop + 3.0f - eyeY) / 15.0f, 0.0f, 1.0f));
             const bool towardCamera = p.sideB < 0 ? facing[p.side] : facing[p.side] && facing[p.sideB];
             int a = towardCamera ? kNearAlpha : kSolid;
             if (p.upright) // as the game fades its ring posts near the camera: 0.4 of it at the camera, all of it from 50 away
@@ -685,7 +797,7 @@ namespace vendetta_cage_draw
         }();
         if (held >= 0.0f)
             g_doorOpen = held;
-        const Model &doorModel = g_models[g_sides == 6 ? 1 : 0];
+        const Model &doorModel = (g_cell ? g_cellModels : g_models)[g_sides == 6 ? 1 : 0];
         const bool swing = doorModel.ok && doorModel.hasDoor && g_doorOpen > 0.0f;
         float hingeX = 0.0f, hingeZ = 0.0f, alongX = 1.0f, alongZ = 0.0f, outX = 0.0f, outZ = 1.0f, swingCos = 1.0f,
               swingSin = 0.0f;
@@ -716,7 +828,7 @@ namespace vendetta_cage_draw
                     for (size_t i = 0; i < g_pieces.size(); ++i)
                     {
                         const Piece &p = g_pieces[i];
-                        if (p.image != static_cast<int>(im) || (alphas[i] < kSolid) != nearPass)
+                        if (p.image != static_cast<int>(im) || (alphas[i] < kSolid) != nearPass || alphas[i] <= 0)
                             continue;
                         if (!bound)
                         {
@@ -754,8 +866,8 @@ namespace vendetta_cage_draw
         if (!g_toldMatch)
         {
             g_toldMatch = true;
-            std::cerr << "[cage] the cage's first picture: " << g_polygons << " polygons, " << packet.q.size() * 8u
-                      << " bytes" << std::endl;
+            std::cerr << (g_cell ? "[cell] the cell's" : "[cage] the cage's") << " first picture: " << g_polygons << " polygons, "
+                      << packet.q.size() * 8u << " bytes" << std::endl;
         }
     }
 }
@@ -763,7 +875,7 @@ namespace vendetta_cage_draw
 void vendetta_cage::ringDrawing(uint8_t *rdram, uint32_t cameraMatrix)
 {
     using namespace vendetta_cage_draw;
-    if (!cageMatch(rdram))
+    if (!drawnMatch(rdram))
         return;
     std::memcpy(g_matrix, rdram + (cameraMatrix & PS2_RAM_MASK), sizeof(g_matrix));
     g_haveMatrix = true;
@@ -844,10 +956,18 @@ void vendetta_cage::prepareDraw(uint8_t *rdram, PS2Runtime &runtime)
     g_runtime = &runtime;
     g_toldMatch = false;
     g_builtSides = -2; // built again at the first picture (the ring's shape is set later in the match's start)
+    g_pieces.clear();
+    g_cell = vendetta_cell::cellMatch(rdram);
     if (cageMatch(rdram))
     {
         readModels();
         makeModelImages();
+        makeImages(rdram);
+    }
+    else if (g_cell)
+    {
+        readModels(true);
+        makeModelImages(true);
         makeImages(rdram);
     }
 }
