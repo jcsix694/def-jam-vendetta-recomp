@@ -23,4 +23,9 @@ namespace vendetta_camera
     // game was started with VENDETTA_CAMERA set to something else than the file says (a test's switch wins) or there is
     // no settings file. Runs on the game's thread.
     void chooseStyle(uint8_t *rdram, int style, bool save);
+
+    // A fighter's stick directions as the pad gives them (fighter +0x668's low 4 bits before this file's turn of them by
+    // a corner camera's angle: 0x1 up on the pad, 0x2 right, 0x4 down, 0x8 left), as last read; a fighter the computer
+    // plays, or with no turn, its +0x668's own
+    uint32_t padDirections(uint8_t *rdram, uint32_t fighter);
 }

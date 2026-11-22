@@ -545,6 +545,25 @@ namespace vendetta_animations
         std::sort(files.begin(), files.end());
         return files;
     }
+    // a cell match's: the cage's, with the cell's folder's own animations\*.bin (3267 onto the cell's top, 3269 back down)
+    // in place of any the cage has of the same number
+    std::vector<std::filesystem::path> cageAndCellClipFiles(bool cell)
+    {
+        std::vector<std::filesystem::path> files = cageClipFiles();
+        if (!cell)
+            return files;
+        auto numberOf = [](const std::filesystem::path &f) { return std::strtoul(f.stem().string().c_str(), nullptr, 16); };
+        std::error_code ec;
+        for (const auto &entry : std::filesystem::directory_iterator(vendetta_cell::cellFolder() / "animations", ec))
+            if (entry.is_regular_file(ec) && entry.path().extension() == ".bin")
+            {
+                const unsigned long n = numberOf(entry.path());
+                files.erase(std::remove_if(files.begin(), files.end(), [&](const std::filesystem::path &f) { return numberOf(f) == n; }),
+                            files.end());
+                files.push_back(entry.path());
+            }
+        return files;
+    }
     bool cageClipsThere()
     {
         static const bool there = !cageClipFiles().empty();
@@ -898,7 +917,7 @@ namespace vendetta_animations
             track(vendetta_cage::cageFolder() / "cage.json");
         }
         if (g_builtCage)
-            for (const std::filesystem::path &file : cageClipFiles())
+            for (const std::filesystem::path &file : cageAndCellClipFiles(g_builtCell))
             {
                 const std::string stem = file.stem().string();
                 const uint32_t number = static_cast<uint32_t>(std::strtoul(stem.c_str(), nullptr, 16));

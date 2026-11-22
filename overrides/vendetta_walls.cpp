@@ -38,6 +38,7 @@
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
 #include "vendetta_walls.h"
+#include "vendetta_wallkeep.h"
 
 #include <algorithm>
 #include <bit>
@@ -672,3 +673,57 @@ namespace vendetta_walls
 }
 
 void installVendettaWalls(PS2Runtime &runtime) { vendetta_walls::install(runtime); }
+
+// vendetta_wallkeep.cpp, each picture while the fight runs, when this arena has walls of its own: every fighter kept
+// inside the outside walls (only when they are moved: the game's own at 77 is the game's), outside each closed shape, and
+// on its own side of each line: the side its hips were on when last held by the walls' own push (or first seen), so a
+// move that carries it doesn't take it through
+void vendetta_walls_keepWalls(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
+{
+    using namespace vendetta_walls;
+    static std::vector<int> lineSide[4]; // each fighter's side of each extra wall (+1 the left of its first to second point)
+    const bool fighting = Ps2FastRead32(rdram, 0x22FBE4u) == 3u;
+    if (!fighting || !g_on)
+    {
+        for (auto &sides : lineSide)
+            sides.clear();
+        return;
+    }
+    // the outside walls (kept inside) and each closed shape (kept outside), each as a whole
+    std::vector<vendetta_wallkeep::Solid> shapes;
+    if (g_moved)
+        shapes.push_back({g_walls.corners.size() >= 3
+                              ? g_walls.corners
+                              : std::vector<std::pair<float, float>>{{g_walls.right, -g_walls.back}, {g_walls.right, g_walls.front},
+                                                                     {-g_walls.left, g_walls.front}, {-g_walls.left, -g_walls.back}},
+                          true, 1e9f, 4.0f});
+    for (const Extra &e : g_walls.extras)
+        if (!e.line && e.points.size() >= 3)
+            shapes.push_back({e.points, false, 1e9f, 4.0f});
+    for (uint32_t i = 0; i < 4u; ++i)
+    {
+        const uint32_t f = 0x22FE08u + 0xCD8u * i;
+        if (Ps2FastRead32(rdram, f + 0x30u) == 0xFFFFFFFFu)
+            continue;
+        vendetta_wallkeep::Fighter kept{f, {}, shapes};
+        const float hx = std::bit_cast<float>(Ps2FastRead32(rdram, f + 0x15Cu));
+        const float hz = std::bit_cast<float>(Ps2FastRead32(rdram, f + 0x164u));
+        const bool held = Ps2FastRead32(rdram, f + 0x764u) != 0u;
+        std::vector<int> &sides = lineSide[i];
+        sides.resize(g_walls.extras.size(), 0);
+        for (size_t k = 0; k < g_walls.extras.size(); ++k)
+        {
+            const Extra &e = g_walls.extras[k];
+            if (!e.line || e.points.size() < 2)
+                continue;
+            const auto &a = e.points[0], &b = e.points[1];
+            const float dx = b.first - a.first, dz = b.second - a.second, len = std::max(std::sqrt(dx * dx + dz * dz), 1e-6f);
+            const float d = ((hx - a.first) * -dz + (hz - a.second) * dx) / len; // on the left of a to b: positive
+            if (sides[k] == 0 || (held && std::fabs(d) > 1.0f))
+                sides[k] = d >= 0.0f ? 1 : -1;
+            kept.walls.push_back({a.first, a.second, b.first, b.second, sides[k] * -dz / len, sides[k] * dx / len, 1e9f, 4.0f});
+        }
+        if (!kept.walls.empty() || !kept.solids.empty())
+            out.push_back(std::move(kept));
+    }
+}

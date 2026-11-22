@@ -59,9 +59,9 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
 
     void handOut(CageClimber &c, CagePictureOut &out)
     {
-        out.x = c.nx * c.out + c.tx * c.along;
+        out.x = c.nx * (c.out - c.offOut) + c.tx * (c.along - c.offAlong);
         out.y = c.y;
-        out.z = c.nz * c.out + c.tz * c.along;
+        out.z = c.nz * (c.out - c.offOut) + c.tz * (c.along - c.offAlong);
         // facing the cage from inside; on its outside or resting on the truss, facing the ring
         out.facing = (c.outside || c.onTruss) ? std::atan2(-c.nx, -c.nz) * 180.0f / kPi : std::atan2(c.nx, c.nz) * 180.0f / kPi;
         c.writtenOut = c.out;
@@ -76,7 +76,7 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
         if (c.settle > 0)
             return;
         const float lowest = std::min(body.ankleLeft.z, body.ankleRight.z);
-        c.y = std::max(c.y, kMat + n.ankleLeast - lowest);
+        c.y = std::max(c.y, c.ground + n.ankleLeast - lowest);
     }
 
     // the body on the cage's wires: its outermost part (each point with the room its flesh takes) at "the wires"; touch =
@@ -92,7 +92,7 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
             return;
         if (c.outside)
         {
-            const float topBottom = kMat + n.height - n.topHeight, behind = n.walls - n.wires;
+            const float topBottom = c.ground + n.height - n.topHeight, behind = n.walls - n.wires;
             float move = -1e9f;
             for (int32_t i = 0; i < CAGE_ROOMS; ++i)
             {
@@ -107,7 +107,7 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
         // inside: only what is no higher than the cage's top is behind a wire. A point above the top by less than its room
         // rounds the top's edge (its room a ball: the part of it still below the top); one clear of the top is not held
         // at all (a head or a hand out over the truss)
-        const float top = kMat + n.height;
+        const float top = c.ground + n.height;
         float most = -1e9f;
         for (int32_t i = 0; i < CAGE_ROOMS; ++i)
         {
@@ -200,10 +200,30 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
         c.fromOut = c.out;
     }
 
+    // the cell's top (version 10): the anchor kept where onto the top left it (the clips are made from there)
+    void ontoCell(CageClimber &c, CagePictureOut &out)
+    {
+        c.dangles = 0;
+        c.perchOut = c.out;
+        c.perchAlong = c.along;
+        c.perchY = c.y;
+        startPhase(c, out, CAGE_PHASE_ONTO_CELL, CAGE_CLIP_ONTO_CELL, 0);
+    }
+
+    // onto the top's end (or the second bar full): the cell's top or the cage's truss
+    void ontoTheTop(const CageNumbers &n, CageClimber &c, CagePictureOut &out)
+    {
+        if (n.ontoCell)
+            ontoCell(c, out);
+        else
+            ontoTruss(c, out);
+    }
+
     // the phases the body crosses the wires, stands on the truss or falls back into the ring: not kept off the cage
     bool onTheTop(int32_t phase)
     {
-        return phase == CAGE_PHASE_OVER || phase == CAGE_PHASE_ONTO_TRUSS || phase == CAGE_PHASE_ON_TRUSS ||
+        return phase == CAGE_PHASE_ONTO_CELL || phase == CAGE_PHASE_ON_CELL || phase == CAGE_PHASE_OFF_CELL ||
+               phase == CAGE_PHASE_OVER || phase == CAGE_PHASE_ONTO_TRUSS || phase == CAGE_PHASE_ON_TRUSS ||
                phase == CAGE_PHASE_OFF_TRUSS || phase == CAGE_PHASE_OVER_TRUSS || phase == CAGE_PHASE_LOSE_GRIP ||
                phase == CAGE_PHASE_FALLING || phase == CAGE_PHASE_LAND || phase == CAGE_PHASE_HANG_OUTSIDE ||
                phase == CAGE_PHASE_FALL_OUTSIDE || phase == CAGE_PHASE_LAND_OUTSIDE;
@@ -243,6 +263,7 @@ namespace cage_rules_inside // named, not unnamed: a build that merges files int
         c.dangles = 0;
         c.knocked = 0;
         c.fallSpeed = 0.0f;
+        c.fromOut = c.out; // (a fall's way back cut short: the anchor it started from)
         startPhase(c, out, CAGE_PHASE_LOSE_GRIP, CAGE_CLIP_LOSE_GRIP, 1);
     }
 
@@ -402,6 +423,8 @@ void cage_rules_standard_numbers(CageNumbers *numbers)
     n.dropOut = 6.5f;
     n.dropGravity = 2.5f;
     n.fallGravity = 1.0f;
+    n.ontoCell = 0;
+    n.fallBack = 1.0f;
     *numbers = n;
 }
 
@@ -608,11 +631,61 @@ void cage_rules_start(const CageNumbers *numbers, int32_t sides, float x, float 
     c.out = x * c.nx + z * c.nz;
     c.along = std::clamp(x * c.tx + z * c.tz, -(c.halfSide - n.cornerRoom), c.halfSide - n.cornerRoom);
     c.y = c.fromY = y;
+    c.ground = kMat;
     c.startOut = c.out;
     startPhase(c, o, CAGE_PHASE_ONTO, CAGE_CLIP_ONTO, 1); // blended in from the stance
     handOut(c, o);
     *climber = c;
     *out = o;
+}
+
+void cage_rules_start_side(const CageNumbers *numbers, const CageSide *side, float x, float y, float z, CageClimber *climber,
+                           CagePictureOut *out)
+{
+    using namespace cage_rules_inside;
+    const CageNumbers &n = *numbers;
+    const CageSide &w = *side;
+    CageClimber c{};
+    CagePictureOut o{};
+    // from outside (the place past the wall's line) the frame is turned round: facing the middle, the wall at "the
+    // cage's walls" in front, along the other way (a turn, not a mirror: left stays left)
+    const bool outside = x * w.nx + z * w.nz > w.distance;
+    const float s = outside ? -1.0f : 1.0f;
+    c.nx = s * w.nx;
+    c.nz = s * w.nz;
+    c.tx = c.nz;
+    c.tz = -c.nx;
+    const float mid = 0.5f * (w.alongFrom + w.alongTo);
+    c.halfSide = 0.5f * std::fabs(w.alongTo - w.alongFrom);
+    c.offOut = outside ? n.walls + w.distance : n.walls - w.distance;
+    c.offAlong = -s * mid;
+    c.out = x * c.nx + z * c.nz + c.offOut;
+    c.along = std::clamp(x * c.tx + z * c.tz + c.offAlong, -(c.halfSide - n.cornerRoom), c.halfSide - n.cornerRoom);
+    c.y = c.fromY = y;
+    c.ground = y;
+    c.startOut = c.out;
+    startPhase(c, o, CAGE_PHASE_ONTO, CAGE_CLIP_ONTO, 1); // blended in from the stance
+    handOut(c, o);
+    *climber = c;
+    *out = o;
+}
+
+void cage_rules_world(const CageClimber *climber, float out, float along, float *x, float *z)
+{
+    const CageClimber &c = *climber;
+    if (x)
+        *x = c.nx * (out - c.offOut) + c.tx * (along - c.offAlong);
+    if (z)
+        *z = c.nz * (out - c.offOut) + c.tz * (along - c.offAlong);
+}
+
+void cage_rules_work_out_cell_top(const CageClipFrame *ontoCellLast, const CageClipFrame *restFirst, CageHeights *heights)
+{
+    if (!ontoCellLast || !restFirst || !heights)
+        return;
+    heights->cellTop[0] = ontoCellLast->root.x - restFirst->root.x;
+    heights->cellTop[1] = ontoCellLast->root.y - restFirst->root.y;
+    heights->cellTop[2] = ontoCellLast->root.z - restFirst->root.z;
 }
 
 int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *heights, CageClimber *climber,
@@ -639,7 +712,7 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
     // "the fall into the ring, times gravity" as hard as a body really does
     auto fallStep = [&]()
     {
-        const float landAt = kMat + h.landRootY - h.fallRootY;
+        const float landAt = c.ground + h.landRootY - h.fallRootY;
         c.fallSpeed += kGravity * (n.fallGravity > 0.0f ? n.fallGravity : 1.0f) * in->step;
         c.y -= c.fallSpeed * in->step;
         const float t = c.fallFromY > landAt ? std::clamp((c.fallFromY - c.y) / (c.fallFromY - landAt), 0.0f, 1.0f) : 1.0f;
@@ -647,7 +720,7 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
         c.out = c.fallFromOut + (toOut - c.fallFromOut) * t;
         if (c.y <= landAt)
         {
-            c.y = kMat;
+            c.y = c.ground;
             c.out = toOut;
             startPhase(c, o, CAGE_PHASE_LAND, CAGE_CLIP_LAND, 0);
         }
@@ -751,7 +824,7 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
             const float top = at(h.letGoHips, h.letGoFrames, 0.0f);
             const float low = at(h.letGoHips, h.letGoFrames, static_cast<float>(h.landing));
             const float fall = top > low ? (top - at(h.letGoHips, h.letGoFrames, in->frame)) / (top - low) : 1.0f;
-            const float lift = std::max(0.0f, (kMat + n.ankleUp) - (c.fromY + h.landingAnkle));
+            const float lift = std::max(0.0f, (c.ground + n.ankleUp) - (c.fromY + h.landingAnkle));
             c.raised = std::max(c.raised, lift * std::clamp(fall, 0.0f, 1.0f));
             c.y = c.fromY + c.raised;
             aboveMat(n, c, in->body);
@@ -762,7 +835,7 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
             c.phase = CAGE_PHASE_NONE;
             c.out = c.writtenOut + in->body.hips.x;
             c.along = c.writtenAlong + in->body.hips.y;
-            c.y = kMat;
+            c.y = c.ground;
             handOut(c, o);
             o.facing = bodyFacing(c, in->body);
             o.landed = 1;
@@ -814,12 +887,12 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
         else if (c.phase == CAGE_PHASE_ONTO_TOP && in->clipEnded)
         {
             if (!in->escape || c.taps >= n.tapsPart2)
-                ontoTruss(c, o);
+                ontoTheTop(n, c, o);
             else
                 startPhase(c, o, CAGE_PHASE_CROUCH, CAGE_CLIP_ON_TOP, 0);
         }
         else if (c.phase == CAGE_PHASE_CROUCH && c.taps >= n.tapsPart2)
-            ontoTruss(c, o);
+            ontoTheTop(n, c, o);
         break;
     case CAGE_PHASE_ONTO_TRUSS:
         // up onto the truss, turning to face the ring (the clip carries the body from the crouch's anchor); at its end
@@ -859,6 +932,32 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
             c.out = c.perchOut;
             startPhase(c, o, CAGE_PHASE_OFF_TOP, CAGE_CLIP_OFF_TOP, 1);
         }
+        break;
+    case CAGE_PHASE_ONTO_CELL:
+        // up onto the cell's top (the clip carries the body from where onto the top left the anchor); at its end the
+        // anchor moved to where the crouch's clip has the body (no turn) and crouched there, a cut (it ends on its pose)
+        if (started && in->clipEnded)
+        {
+            c.along += h.cellTop[0];
+            c.y += h.cellTop[1];
+            c.out += h.cellTop[2];
+            startPhase(c, o, CAGE_PHASE_ON_CELL, CAGE_CLIP_CELL_REST, 0);
+        }
+        break;
+    case CAGE_PHASE_ON_CELL:
+        // crouched on the cell's top: a tap of down back down (the anchor back where onto the cell's top started, a cut:
+        // its first frame is the crouch's pose)
+        if (started && in->down)
+        {
+            c.out = c.perchOut;
+            c.along = c.perchAlong;
+            c.y = c.perchY;
+            startPhase(c, o, CAGE_PHASE_OFF_CELL, CAGE_CLIP_OFF_CELL, 0);
+        }
+        break;
+    case CAGE_PHASE_OFF_CELL:
+        if (started && in->clipEnded)
+            startPhase(c, o, CAGE_PHASE_OFF_TOP, CAGE_CLIP_OFF_TOP, 1);
         break;
     case CAGE_PHASE_ON_TOP:
         // resting on top: cross the dive (the caller's); down with triangle over the top; down held on its own back down
@@ -971,11 +1070,23 @@ int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *height
         // the fastest once the blend into the clip is over (the clip drops faster and faster to its end; its last frame,
         // held, would read slow)
         const float hips = c.writtenY + body.hips.z;
+        // "a fall's way back, times" under 1: the anchor brought toward the wall as the clip carries the body back from
+        // it (the clip's own way back so far: its hips from the anchor, against their first picture's), so only that
+        // share of it is kept; at the end the move into falling is cut the same
+        const bool cutShort = n.fallBack < 1.0f;
+        if (cutShort)
+        {
+            if (c.pictures <= 1)
+                c.fallFromOut = body.hips.x;
+            c.out = c.fromOut + (1.0f - std::max(0.0f, n.fallBack)) * std::max(0.0f, c.fallFromOut - body.hips.x);
+        }
         if (c.pictures > 13)
             c.fallSpeed = std::max(c.fallSpeed, (c.fallFromY - hips) / std::max(0.01f, in->step));
         c.fallFromY = hips;
         if (started && in->clipEnded)
         {
+            if (cutShort)
+                c.out = c.fromOut - (1.0f - std::max(0.0f, n.fallBack)) * h.grip[2];
             c.along += h.grip[0];
             c.y += h.grip[1];
             c.out += h.grip[2];

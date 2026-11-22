@@ -102,7 +102,8 @@ namespace vendetta_cage_file
                                 {"on the truss, out past the walls", &n.trussOut},
                                 {"the drop outside lands, out past the walls", &n.dropOut},
                                 {"the drop outside, times gravity", &n.dropGravity},
-                                {"the fall into the ring, times gravity", &n.fallGravity}};
+                                {"the fall into the ring, times gravity", &n.fallGravity},
+                                {"a fall's way back, times", &n.fallBack}};
         for (const auto &[key, value] : numbers.members)
         {
             double v = 0.0;
@@ -116,6 +117,11 @@ namespace vendetta_cage_file
             if (key == "steps to the top hold" && number(value, v) && v >= 1.0 && v <= 20.0)
             {
                 n.steps = static_cast<int>(v);
+                used = true;
+            }
+            if (key == "onto the top of the cell" && number(value, v) && (v == 0.0 || v == 1.0))
+            {
+                n.ontoCell = static_cast<int>(v);
                 used = true;
             }
             if (key == "dangling, pictures" && number(value, v) && v >= 1.0)
@@ -230,6 +236,13 @@ namespace vendetta_cage_file
             f.ropeBends[key] = windows;
         }
     }
+}
+
+void vendetta_cage::applyClimbNumbers(const vendetta_mods::Json &numbers, ClimbNumbers &n, std::vector<std::string> &skipped)
+{
+    LeaveNumbers leave;
+    CpuNumbers cpu;
+    vendetta_cage_file::readNumbers(numbers, n, leave, cpu, skipped);
 }
 
 std::string vendetta_cage::clipKey(uint32_t number)

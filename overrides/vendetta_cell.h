@@ -2,6 +2,8 @@
 // Copied into ps2xRuntime/src/runner/ by tools/sync_generated.py; edit this file in the repo's overrides/ folder.
 #pragma once
 
+#include "vendetta_cage_rules.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <utility>
@@ -43,6 +45,14 @@ namespace vendetta_cell
     // While the fight runs: a wall of the cell between two fighters (the line between their hips crosses it; the broken
     // door's doorway is no wall): nothing reaches across it
     bool apart(uint8_t *rdram, uint32_t a, uint32_t b);
+    // The climb's numbers in a cell match (stage 4): the cage's (its cage.json's) with the cell's walls and height, no
+    // momentum for a step (so no slip into the dangle by one's own climb: only a shake), seven steps to the top hold,
+    // the top onto the cell's top, a fall's way back a fifth of the cage's (the floor outside is narrow), then
+    // cell.json's "climb" (the same names as cage.json's "numbers") over them
+    CageNumbers climbNumbers();
+    // A climb from the floor outside the cell: the fighter on the floor outside, its hips within reach of one of the
+    // wall's pieces (not the door's), the stick into it: that piece as a wall to climb
+    bool climbSide(uint8_t *rdram, uint32_t fighter, CageSide &side);
     // The match's start, after the cage's (vendetta_cage_climb.cpp sets state 102's routine for a cage match): in a cell
     // match state 102 is the door's shake
     void stateTableForMatch(uint8_t *rdram);

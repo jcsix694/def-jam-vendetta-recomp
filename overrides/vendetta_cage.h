@@ -99,6 +99,9 @@ namespace vendetta_cage
     // cage match. climbing: the fighter is on the cage.
     void climbMatchStarting(uint8_t *rdram, PS2Runtime &runtime);
     bool climbing(uint8_t *rdram, uint32_t fighter);
+    // Hell in a Cell: state 102 is the cell's (the door's shake); its routine asks this first, each picture: a climber on
+    // the cell's wall, or one shaking a climber off it, is played here (true: handled, the routine's end made)
+    bool cellClimbState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime);
     // A team member over the top waiting outside (tag and handicap): out of play, so the fight camera leaves it out
     // (vendetta_camera.cpp); anyoneWaiting: one of them this match
     bool waitingOutside(uint8_t *rdram, uint32_t fighter);

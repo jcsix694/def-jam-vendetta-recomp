@@ -10,7 +10,8 @@
 //   "sounds":     { "<clip>": [ the sounds list a mod move's animation settings file has ] } ("3204" for both hangs)
 //   "speeds":     { "<clip>": 120 } (100 = the clip's own speed, the default)
 //   "loops":      [ "<clip>", ... ] (the clips that loop)
-//   "numbers":    { "a step up": 4.8, ... } (the climb's numbers by name: CageNumbers, vendetta_cage_rules.h)
+//   "numbers":    { "a step up": 4.8, ... } (the climb's numbers by name: CageNumbers, vendetta_cage_rules.h;
+//                 "onto the top of the cell" 0 / 1 too, the cell's)
 //   "custom sounds": { "<NAME>": { "file": "sounds/<NAME>.wav", "volume": 1 } } (recordings of the cage's own, the file
 //                 beside cage.json, volume 0 to 4; a clip's "sounds" entry names one by "sound", vendetta_cage_sounds.cpp)
 // Anything else (a tool's own notes) is left alone.
@@ -104,6 +105,10 @@ namespace vendetta_cage
     // was read, and any key it couldn't use.
     void readCageFile();
     const CageFile &cageFile();
+
+    // A "numbers" object read over the climb's numbers n (another file's: the cell's "climb"); the keys it couldn't use
+    // added to skipped
+    void applyClimbNumbers(const vendetta_mods::Json &numbers, ClimbNumbers &n, std::vector<std::string> &skipped);
 
     // The custom sounds (vendetta_cage_sounds.cpp): each read and made 48 kHz when cage.json is read (one that can't be
     // is left out with a line on stderr); the numbers the ones read go by, by name, for the clips' sounds lists.

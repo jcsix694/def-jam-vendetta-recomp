@@ -54,6 +54,16 @@
 // A game routine called from here can be left half way by the scheduler (a checkpoint), so each of ours calls at most one,
 // as its very last step, with its own return address: a pause then resumes it and it returns where it should. A state
 // is set by our own writes (FUN_001015d0's, a leaf), never by calling it.
+// Hell in a Cell (vendetta_cell.h) climbs the same way, from the floor outside the cell only: triangle with the stick
+// into one of the cell's wall pieces (not the door), standing on the floor outside within reach of it (the same check,
+// FUN_0013c1b8, which state 2 runs on the floor too). The rules get that piece as the wall (cage_rules_start_side: the
+// climber's ground the floor, the frame turned round from outside) and the cell's numbers (vendetta_cell::climbNumbers:
+// seven steps to the top hold, a step costs no momentum so one's own climb never slips into the dangle, the top onto the
+// cell's top: 3249 then the cell's 3267, crouched there in the game's H201, a tap of down back down by 3269 and 324B). No
+// bars (no ESCAPE), no dive, no truss; on the cell's top nobody can shake the climber. A shaker stands on the floor
+// outside at the same wall (cross with the stick into it). Letting go stands on the floor, a fall lies there (the floor's
+// place flags). State 102 is the cell's (the door's shake): its routine hands a climber or a climb's shaker here
+// (vendetta_cage::cellClimbState). The computer doesn't climb the cell.
 // VENDETTA_CAGECLIMBLOG=1: each phase change with the anchor and the hips (=2: also a line a picture, detail()).
 // VENDETTA_CAGECLIMB_MOMENTUM=1 (tests): the climber's momentum kept full. VENDETTA_CAGETEST_TARGET=1 (tests): at a
 // team member's escape the other team is pointed at it (it must be switched away from at once).
@@ -65,6 +75,8 @@
 #include "vendetta_cage.h"
 #include "vendetta_cage_file.h"
 #include "vendetta_cage_rules.h"
+#include "vendetta_camera.h"
+#include "vendetta_cell.h"
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
 
@@ -89,6 +101,7 @@ namespace vendetta_cage_climb
     constexpr uint32_t kStateTable = 0x27A400u, kClimbState = 102u, kStanding = 2u;
     constexpr uint32_t kHookClimbState = 0x1DF794u; // the climber's state routine (no recompiled function covers it)
     constexpr uint32_t kRopesCheck = 0x13C1B8u;     // FUN_0013c1b8: state 2's triangle at the ropes (out through them)
+    constexpr uint32_t kApronCorner = 0x13C388u;    // FUN_0013c388: state 2's check 4 (round an apron corner), every picture
     constexpr uint32_t kEdgeCross = 0x13C098u;      // FUN_0013c098: state 2's check 2, cross (the grab button) at an edge
     constexpr uint32_t kGrabCheck = 0x13D158u;      // FUN_0013d158: state 2's check 10, the grab (first: breaking up a hold, 95)
     constexpr uint32_t kBreakUpHold = 0x13D448u;    // FUN_0013d448(f, reach): cross or square breaks up a hold (state 95)
@@ -133,8 +146,12 @@ namespace vendetta_cage_climb
     constexpr uint8_t kBar = 4u, kOutOfMatch = 0x10u, kComputer = 1u;
     constexpr uint32_t kUp = 1u, kRight = 2u, kDown = 4u, kLeft = 8u; // the stick's bits in +0x668 (as the corners' 3 6 12 9)
 
-    // the rules' numbers, from the cage's cage.json (the standard cage's when it has none)
-    const CageNumbers &num() { return vendetta_cage::cageFile().numbers; }
+    // this match is Hell in a Cell (the climb from the floor outside it), and the cell's climb numbers (set as a climb
+    // starts)
+    bool g_cell = false;
+    CageNumbers g_cellNumbers{};
+    // the rules' numbers, from the cage's cage.json (the standard cage's when it has none); a cell's its own
+    const CageNumbers &num() { return g_cell ? g_cellNumbers : vendetta_cage::cageFile().numbers; }
     // the bars' taps for this fighter: the file's, times a factor by its momentum (more taps with an empty meter, fewer
     // with a full one, a straight line between)
     int32_t tapsFor(uint8_t *rdram, uint32_t fighter, int32_t taps);
@@ -435,6 +452,9 @@ namespace vendetta_cage_climb
         case CAGE_PHASE_HANG_OUTSIDE: return "hanging from the truss outside";
         case CAGE_PHASE_FALL_OUTSIDE: return "dropping to the floor outside";
         case CAGE_PHASE_LAND_OUTSIDE: return "landing on the floor outside";
+        case CAGE_PHASE_ONTO_CELL: return "onto the cell's top";
+        case CAGE_PHASE_ON_CELL: return "crouched on the cell's top";
+        case CAGE_PHASE_OFF_CELL: return "back off the cell's top";
         }
         return "?";
     }
@@ -472,6 +492,7 @@ namespace vendetta_cage_climb
         int32_t taps = 0, tapsInWindow = 0;
         float window = 0.0f;
         float momentumDue = 0.0f; // earned by a full bar: paid at the next picture that starts no clip
+        float offOut = 0.0f;      // the side's frame (a cell's wall from outside): out = the place along (nx, nz) + this
     };
     Shake g_shakes[4];
     bool g_shook[4] = {}; // a shaker's bar filled on this climber's side: handed to the rules at its next picture
@@ -490,6 +511,7 @@ namespace vendetta_cage_climb
     TopTurn g_topTurns[4];
     int g_afterTopTurn[4] = {}; // VENDETTA_CAGECLIMBLOG=2: pictures still to log after the turn on top
     bool g_active = false; // this match is a cage match with the cage's clips
+    bool climbOn() { return g_active || g_cell; } // a cage or a cell: climbing
     uint32_t g_tableWas = 0;
     bool g_tableSet = false;
     PS2Runtime::RecompiledFunction g_originalRopes = nullptr;
@@ -544,8 +566,8 @@ namespace vendetta_cage_climb
     void finish(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, uint32_t clipNumber, uint32_t flags = 0u)
     {
         uint32_t id = clipNumber ? vendetta_animations_cageClip(clipNumber) : 0u;
-        if (!id && clipNumber == CAGE_CLIP_TRUSS_REST)
-            id = kTurnbuckleCrouch; // the cage has no resting clip of its own: the game's turnbuckle crouch
+        if (!id && (clipNumber == CAGE_CLIP_TRUSS_REST || clipNumber == CAGE_CLIP_CELL_REST))
+            id = kTurnbuckleCrouch; // no resting clip of its own: the game's turnbuckle crouch
         if (!id)
         {
             ctx->pc = getRegU32(ctx, 31);
@@ -697,9 +719,9 @@ namespace vendetta_cage_climb
             }
         }
         const CageClipFrame gripLast = frameOf(cg, static_cast<float>(lastG));
-        std::vector<CageRopeBend> bends;
+        std::vector<CageRopeBend> bends; // (a cell's wall has no ropes: none)
         if (const auto b = vendetta_cage::cageFile().ropeBends.find(vendetta_cage::clipKey(CAGE_CLIP_ONTO));
-            b != vendetta_cage::cageFile().ropeBends.end())
+            !g_cell && b != vendetta_cage::cageFile().ropeBends.end())
             for (const vendetta_cage::CageWindow &w : b->second)
                 bends.push_back({static_cast<int32_t>(w.from), static_cast<int32_t>(w.to), static_cast<int32_t>(w.what)});
         if (!cage_rules_work_out_heights(&num(), ontoFrames.data(), static_cast<int32_t>(ontoFrames.size()), bends.data(),
@@ -708,6 +730,23 @@ namespace vendetta_cage_climb
                                          wayDown ? &landOutFirst : nullptr,
                                          &hs.h))
             return why = "a clip has more frames than the climb's rules take (" + std::to_string(CAGE_MOST_FRAMES) + ")", false;
+        if (g_cell)
+        {
+            // the cell's top: onto it (the cell's 3267) to the crouch (the game's H201, the cell having no 3268)
+            const std::vector<uint8_t> *ontoCell = vendetta_animations_cageClipBytes(CAGE_CLIP_ONTO_CELL);
+            std::vector<uint8_t> gameCrouch;
+            const std::vector<uint8_t> *crouch = vendetta_animations_cageClipBytes(CAGE_CLIP_CELL_REST);
+            if (!crouch && vendetta_animations_gameClipBytes(kTurnbuckleCrouch, gameCrouch))
+                crouch = &gameCrouch;
+            std::vector<Channel> cc, cr2;
+            uint32_t lastC = 0, lastR2 = 0;
+            if (!ontoCell || !crouch || !vendetta_animations_cageClip(CAGE_CLIP_OFF_CELL))
+                return why = "the cell's clips 3267 and 3269 aren't both there", false;
+            if (!readClip(*ontoCell, s, lastC, cc) || !readClip(*crouch, s, lastR2, cr2))
+                return why = "a cell clip doesn't fit the body's template", false;
+            const CageClipFrame ontoCellLast = frameOf(cc, static_cast<float>(lastC)), crouchFirst = frameOf(cr2, 0.0f);
+            cage_rules_work_out_cell_top(&ontoCellLast, &crouchFirst, &hs.h);
+        }
         hs.model = model;
         hs.ready = true;
         const CageHeights &h = hs.h;
@@ -719,7 +758,8 @@ namespace vendetta_cage_climb
                   << "); letting go lands at frame " << h.landing << ", its lower ankle " << h.landingAnkle
                   << " from the hold; the hang's hips " << h.hangHips[0] << " " << h.hangHips[1] << " " << h.hangHips[2]
                   << "; the drop's lower ankle " << h.dropLanding << "; onto the truss moves the anchor along " << h.truss[0]
-                  << ", up " << h.truss[1] << ", out " << h.truss[2] << " (the climb's rules version " << cage_rules_version()
+                  << ", up " << h.truss[1] << ", out " << h.truss[2] << "; onto the cell's top moves it along " << h.cellTop[0]
+                  << ", up " << h.cellTop[1] << ", out " << h.cellTop[2] << " (the climb's rules version " << cage_rules_version()
                   << ")" << std::endl;
         return true;
     }
@@ -729,7 +769,8 @@ namespace vendetta_cage_climb
     float screenSign(Climb &cl)
     {
         const CageClimber &c = cl.c;
-        const float x = c.nx * c.out + c.tx * c.along, z = c.nz * c.out + c.tz * c.along;
+        float x = 0.0f, z = 0.0f;
+        cage_rules_world(&c, c.out, c.along, &x, &z);
         float sign = 0.0f;
         if (vendetta_cage::screenSide(x, c.y + 8.0f, z, c.tx, c.tz, sign))
             cl.screen = sign;
@@ -1060,9 +1101,9 @@ namespace vendetta_cage_climb
                     most = std::max(most, ahead);
             }
             const float x = readFloat(rdram, fighter + kX), z = readFloat(rdram, fighter + kZ);
-            const float over = x * s.nx + z * s.nz + most - num().wires;
+            const float over = x * s.nx + z * s.nz + s.offOut + most - num().wires;
             if (logOn())
-                std::cerr << "[cage] shake: player " << index << " at " << x * s.nx + z * s.nz << " out, its clips reach "
+                std::cerr << "[cage] shake: player " << index << " at " << x * s.nx + z * s.nz + s.offOut << " out, its clips reach "
                           << most << " ahead: " << (over > 0.0f ? "moved " : "short of the wires by ") << std::fabs(over)
                           << (over > 0.0f ? " nearer the middle" : ", not moved") << std::endl;
             if (most > -1e8f && over > 0.0f)
@@ -1187,7 +1228,7 @@ namespace vendetta_cage_climb
         const int index = indexOf(fighter);
         if (g_active && vendetta_cage::throwState(rdram, ctx, runtime, fighter))
             return; // a throw into the cage (vendetta_cage_throw.cpp) shares the state
-        if (index >= 0 && g_active && g_shakes[index].on)
+        if (index >= 0 && climbOn() && g_shakes[index].on)
         {
             shakeState(rdram, ctx, fighter, index);
             return;
@@ -1220,7 +1261,7 @@ namespace vendetta_cage_climb
             finish(rdram, ctx, fighter, 0u);
             return;
         }
-        if (index < 0 || !g_active || g_climbs[index].c.phase == CAGE_PHASE_NONE)
+        if (index < 0 || !climbOn() || g_climbs[index].c.phase == CAGE_PHASE_NONE)
         {
             if (index >= 0)
                 setState(rdram, fighter, kStanding);
@@ -1236,7 +1277,9 @@ namespace vendetta_cage_climb
                       << readFloat(rdram, fighter + kRemaining) << ", held " << (Ps2FastRead32(rdram, fighter + kHeld) & 0xFu)
                       << ", hips y " << readFloat(rdram, fighter + kHips + 4u) << ", anchor y " << c.y << " out " << c.out
                       << std::endl;
-        uint32_t held = Ps2FastRead32(rdram, fighter + kHeld) & 0xFu;
+        // the stick as the pad gives it (a corner camera's turn of it undone: up on the pad is up the wall, left and right
+        // the screen's, turned into the side's way below)
+        uint32_t held = vendetta_camera::padDirections(rdram, fighter);
         uint32_t pressed = Ps2FastRead32(rdram, fighter + kPressed);
         const bool computer = (Ps2FastRead8(rdram, fighter + kSide) & kComputer) != 0u;
         if (computer)
@@ -1396,9 +1439,10 @@ namespace vendetta_cage_climb
                           << readFloat(rdram, fighter + kHealth) << " (of " << full << ")" << std::endl;
             Ps2FastWrite32(rdram, fighter + kEnding, kFaceUpLying);
             Ps2FastWrite16(rdram, fighter + 0x5B2u, static_cast<uint16_t>(Ps2FastRead16(rdram, fighter + 0x5B2u) & ~1u));
+            // (a cell's climber falls onto the floor outside it)
             Ps2FastWrite16(rdram, fighter + kPlace, static_cast<uint16_t>(
-                                                        (Ps2FastRead16(rdram, fighter + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) |
-                                                        kInRing));
+                                                        (Ps2FastRead16(rdram, fighter + kPlace) & ~(kOnApron | kOnFloor | kInRing | 0x100u)) |
+                                                        (g_cell ? kOnFloor : kInRing)));
             setState(rdram, fighter, kLying);
             finish(rdram, ctx, fighter, 0u);
             return;
@@ -1432,7 +1476,8 @@ namespace vendetta_cage_climb
         }
         if (out.landed)
         {
-            say(rdram, fighter, cl, "lands in the ring", before.phase, before.hold, before.out, before.along, before.y);
+            say(rdram, fighter, cl, g_cell ? "lets go, on the floor" : "lands in the ring", before.phase, before.hold, before.out,
+                before.along, before.y);
             // standing where the landing left the body, facing the way it ended up: the clip turns the body about 135
             // degrees back toward the ring but keys no facing bone (+0x130 stays 0), so the game would start the stance
             // (flags 0xE: facing = +0x148) still facing the cage; then its turn to face (FUN_00102b08) takes it round
@@ -1462,8 +1507,52 @@ namespace vendetta_cage_climb
     // to be shaken: the shaker set up in state 102 and the check's caller told it fired (the routine's end made).
     // Not asked: the edge the game found (+0x79C / +0x7A0, only from standing's walk into the ropes, so not there right
     // after letting go of the cage, and near a corner it can be the next side's).
+    bool tryCellShake(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index, const char *check)
+    {
+        if (index < 0 || vendetta_animations_cageClip(CAGE_CLIP_SHAKE_GRAB) == 0u ||
+            !(Ps2FastRead32(rdram, fighter + kPressed) & kCross))
+            return false;
+        const uint32_t target = Ps2FastRead32(rdram, fighter + 0x0u);
+        const int ti = indexOf(target);
+        if (ti < 0 || ti == index || !vendetta_cage::climbing(rdram, target))
+            return false;
+        CageSide side{};
+        Shake shake;
+        const bool atWall = vendetta_cell::climbSide(rdram, fighter, side);
+        if (atWall)
+        {
+            // facing the wall from outside, as the climbers on it: the frame the rules gave them
+            shake.nx = -side.nx;
+            shake.nz = -side.nz;
+            shake.offOut = num().walls + side.distance;
+        }
+        const char *no = !atWall ? "not on the floor outside at the cell's wall with the stick into it"
+                         : !cage_rules_can_be_shaken(&g_climbs[ti].c) ? "the one targeted can't be shaken now"
+                         : !onSide(g_climbs[ti].c, shake) ? "the one targeted is on another side"
+                                                          : nullptr;
+        if (no)
+        {
+            if (logOn())
+                std::cerr << "[cage] shake: player " << index << " pressed the grab (" << check << "), no shake: " << no
+                          << std::endl;
+            return false;
+        }
+        shake.on = true;
+        shake.away = bitsToward(side.nx, side.nz);
+        g_shakes[index] = shake;
+        if (logOn())
+            std::cerr << "[cage] shake: player " << index << " grabs the cell's wall (" << check << "; player " << ti
+                      << " is on it, " << phaseName(g_climbs[ti].c.phase) << ")" << std::endl;
+        setState(rdram, fighter, kClimbState); // state 102 runs this picture: it starts the grab
+        SET_GPR_U64(ctx, 2, 1u);
+        ctx->pc = getRegU32(ctx, 31);
+        return true;
+    }
+
     bool tryShake(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index, const char *check)
     {
+        if (g_cell)
+            return tryCellShake(rdram, ctx, fighter, index, check);
         if (!g_active || index < 0 || vendetta_animations_cageClip(CAGE_CLIP_SHAKE_GRAB) == 0u ||
             !(Ps2FastRead32(rdram, fighter + kPressed) & kCross) || !(Ps2FastRead16(rdram, fighter + kPlace) & kInRing))
             return false;
@@ -1526,7 +1615,7 @@ namespace vendetta_cage_climb
         const uint32_t fighter = getRegU32(ctx, 4);
         const uint32_t target = Ps2FastRead32(rdram, fighter + 0x0u);
         const int ti = indexOf(target);
-        if (g_active && ti >= 0 && (vendetta_cage::climbing(rdram, target) || g_waiting[ti]))
+        if (climbOn() && ti >= 0 && (vendetta_cage::climbing(rdram, target) || g_waiting[ti]))
         {
             SET_GPR_U64(ctx, 2, 0u);
             ctx->pc = getRegU32(ctx, 31);
@@ -1658,13 +1747,74 @@ namespace vendetta_cage_climb
             g_originalGrab(rdram, ctx, runtime);
     }
 
+    // Hell in a Cell: triangle with the stick into one of the cell's wall pieces, standing on the floor outside within
+    // reach of it (vendetta_cell::climbSide): the climb from the floor (true: started, the check's caller told it fired)
+    bool tryCellClimb(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
+    {
+        if (!g_cell || index < 0 || vendetta_animations_cageClip(CAGE_CLIP_ONTO) == 0u ||
+            !(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || (Ps2FastRead8(rdram, fighter + kSide) & kComputer))
+            return false;
+        CageSide side{};
+        if (!vendetta_cell::climbSide(rdram, fighter, side))
+        {
+            if (logOn())
+                std::cerr << "[cell] climb: player " << index << " pressed triangle at (" << readFloat(rdram, fighter + kHips)
+                          << ", " << readFloat(rdram, fighter + kHips + 8u) << "), held 0x" << std::hex
+                          << (Ps2FastRead32(rdram, fighter + kHeld) & 0xFu) << std::dec << ": not at the cell's wall from outside"
+                          << " with the stick into it" << std::endl;
+            return false;
+        }
+        g_cellNumbers = vendetta_cell::climbNumbers();
+        std::string why;
+        if (!workOutHeights(rdram, index, why))
+        {
+            static bool told = false; // once a run
+            if (!told)
+                std::cerr << "[cell] climb: player " << index << " can't climb: " << why << std::endl;
+            told = true;
+            return false;
+        }
+        Climb &cl = g_climbs[index];
+        cl = Climb();
+        CagePictureOut out{};
+        cage_rules_start_side(&num(), &side, readFloat(rdram, fighter + kX), readFloat(rdram, fighter + kY),
+                              readFloat(rdram, fighter + kZ), &cl.c, &out);
+        cl.toRope = vendetta_camera::padDirections(rdram, fighter);
+        if (logOn())
+            std::cerr << "[cell] climb: player " << index << " climbs the wall facing (" << side.nx << ", " << side.nz << ") at "
+                      << side.distance << ", along " << side.alongFrom << " to " << side.alongTo << " (" << num().steps
+                      << " steps of " << num().stepUp << " to the top hold, the top " << num().height << " over the floor)"
+                      << std::endl;
+        setState(rdram, fighter, kClimbState); // state 102 runs this picture: it starts the clip
+        sayStarted(rdram, fighter, cl, out);
+        place(rdram, fighter, out);
+        SET_GPR_U64(ctx, 2, 1u);
+        ctx->pc = getRegU32(ctx, 31);
+        return true;
+    }
+
+    // FUN_0013c388 (state 2's check 4, going round an apron corner): run every picture, where the ropes check runs only
+    // with a wall touched (+0x79C / +0x7A0; held off the cell's face a picture, a fighter touches none): the cell's climb
+    // asked first
+    PS2Runtime::RecompiledFunction g_originalApronCorner = nullptr;
+    void apronCornerCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        g_runtime = runtime;
+        const uint32_t fighter = getRegU32(ctx, 4);
+        if (!tryCellClimb(rdram, ctx, fighter, indexOf(fighter)))
+            g_originalApronCorner(rdram, ctx, runtime);
+    }
+
     // FUN_0013c1b8 (state 2's triangle at the ropes): in a cage match, triangle with the stick toward a rope climbs the cage
+    // (in a cell match the cell's wall from outside, as the next check asks too)
     void ropesCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_runtime = runtime;
         const uint32_t fighter = getRegU32(ctx, 4);
         const int index = indexOf(fighter);
         const uint32_t wall = Ps2FastRead32(rdram, fighter + kTouched);
+        if (tryCellClimb(rdram, ctx, fighter, index))
+            return;
         if (g_active && index >= 0 && wall && vendetta_animations_cageClip(CAGE_CLIP_ONTO) != 0u &&
             (Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) && vendetta_cage::cpuMayClimb(rdram, fighter) &&
             (Ps2FastRead16(rdram, fighter + kPlace) & kInRing))
@@ -1685,7 +1835,7 @@ namespace vendetta_cage_climb
                 CagePictureOut out{};
                 cage_rules_start(&num(), vendetta_ring::activeSides() == 6 ? 6 : 4, readFloat(rdram, fighter + kX),
                                  readFloat(rdram, fighter + kY), readFloat(rdram, fighter + kZ), &cl.c, &out);
-                cl.toRope = Ps2FastRead32(rdram, fighter + kHeld) & 0xFu;
+                cl.toRope = vendetta_camera::padDirections(rdram, fighter);
                 setState(rdram, fighter, kClimbState); // state 102 runs this picture: it starts the clip
                 sayStarted(rdram, fighter, cl, out);
                 place(rdram, fighter, out);
@@ -1971,8 +2121,18 @@ bool vendetta_cage::climbing(uint8_t *rdram, uint32_t fighter)
 {
     using namespace vendetta_cage_climb;
     const int index = indexOf(fighter);
-    return g_active && index >= 0 && g_climbs[index].c.phase != CAGE_PHASE_NONE &&
+    return climbOn() && index >= 0 && g_climbs[index].c.phase != CAGE_PHASE_NONE &&
            Ps2FastRead32(rdram, fighter + kState) == kClimbState;
+}
+
+bool vendetta_cage::cellClimbState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+{
+    using namespace vendetta_cage_climb;
+    const int index = indexOf(getRegU32(ctx, 4));
+    if (!g_cell || index < 0 || (g_climbs[index].c.phase == CAGE_PHASE_NONE && !g_shakes[index].on))
+        return false;
+    climbState(rdram, ctx, runtime);
+    return true;
 }
 
 // each match's start (before the game's init): the climb's state routine in the table for a cage match, else the
@@ -2012,6 +2172,7 @@ void vendetta_cage::climbMatchStarting(uint8_t *rdram, PS2Runtime &runtime)
         g_tableSet = true;
     }
     g_active = cageMatch(rdram);
+    g_cell = vendetta_cell::cellMatch(rdram); // (state 102's entry is the cell's then: it hands climbers here)
     Ps2FastWrite32(rdram, entry, g_active ? kHookClimbState : g_tableWas);
     for (uint32_t s = kDiveFirst; s <= kDiveLast; ++s)
     {
@@ -2039,6 +2200,11 @@ void installVendettaCageClimb(PS2Runtime &runtime)
     runtime.registerFunction(kHookClimbState, climbState);
     runtime.registerFunction(kHookDiveState, diveState);
     runtime.replaceFunction(kRopesCheck, ropesCheck);
+    g_originalApronCorner = runtime.lookupFunction(kApronCorner);
+    if (g_originalApronCorner)
+        runtime.replaceFunction(kApronCorner, apronCornerCheck);
+    else
+        std::cerr << "[cage] state 2's apron corner check isn't where the original program has it: a cell's climb only at a wall touched" << std::endl;
     g_originalBreakUp = runtime.lookupFunction(kBreakUpHold);
     if (g_originalBreakUp)
         runtime.replaceFunction(kBreakUpHold, breakUpHold);

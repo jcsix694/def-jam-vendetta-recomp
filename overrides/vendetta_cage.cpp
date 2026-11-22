@@ -48,6 +48,7 @@
 #include "vendetta_cage_file.h"
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
+#include "vendetta_wallkeep.h"
 
 #include <cmath>
 #include <cstring>
@@ -556,4 +557,34 @@ void installVendettaCage(PS2Runtime &runtime)
         vendetta_cage_walls::g_area -= vendetta_cage_walls::kRecords; // offsets from the fixed area's 0x000
     else
         std::cerr << "[cage] no room for the cage's walls: cage matches have the game's walls" << std::endl;
+}
+
+// vendetta_wallkeep.cpp, each picture of a cage match: every fighter in the ring (not on the cage, not waiting outside,
+// not out of the match) kept inside the cage's sides: its hips only once past the wires (keep 0: a body stunned on the
+// ropes rests near them), its limbs while a move carries it (an arm or a leg not through the wires)
+void vendetta_cage_keepWalls(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
+{
+    using namespace vendetta_cage_walls;
+    if (!g_cage || g_newMatch || g_cageSides == 0u || Ps2FastRead32(rdram, 0x22FBE4u) != 3u)
+        return;
+    const int ringSides = vendetta_ring::activeSides();
+    const int sides = static_cast<int>(g_cageSides);
+    const float firstAngle = ringSides > 0 ? 90.0f : 135.0f, pi = 3.14159265358979f;
+    const float toCorner = 1.0f / std::cos(pi / sides);
+    std::vector<std::pair<float, float>> corners;
+    for (int k = 0; k < sides; ++k)
+    {
+        const float rad = (firstAngle - 360.0f * k / sides) * pi / 180.0f;
+        corners.push_back({std::sin(rad) * cageDistance() * toCorner, std::cos(rad) * cageDistance() * toCorner});
+    }
+    const vendetta_wallkeep::Solid cage{corners, true, 1e9f, 0.0f};
+    for (uint32_t i = 0; i < 4u; ++i)
+    {
+        const uint32_t f = 0x22FE08u + 0xCD8u * i;
+        if (Ps2FastRead32(rdram, f + 0x30u) == 0xFFFFFFFFu || !(Ps2FastRead16(rdram, f + kPlace) & 4u) ||
+            (Ps2FastRead8(rdram, f + 0x5BBu) & 0x10u) || Ps2FastRead32(rdram, f + 0x40u) == 102u ||
+            vendetta_cage::climbing(rdram, f) || vendetta_cage::waitingOutside(rdram, f))
+            continue;
+        out.push_back({f, {}, {cage}});
+    }
 }

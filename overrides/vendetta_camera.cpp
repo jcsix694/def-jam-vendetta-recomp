@@ -111,6 +111,9 @@ namespace vendetta_camera
     constexpr uint32_t kPadRead = 0x132A50u;       // FUN_00132a50(fighter): the fighter's pad, once a frame
     constexpr uint32_t kMatchPadFlags = 0x22FDE4u; // u16: bit 6 = no pad reading
     PS2Runtime::RecompiledFunction g_originalPadRead = nullptr;
+    // each fighter's directions as the pad gave them (before the turn below), and the picture's held word after it
+    uint32_t g_padDirections[4] = {}, g_turnedHeld[4] = {};
+    bool g_turned[4] = {};
     std::atomic<int64_t> g_fightCameraAt{0};       // when the fight camera last ran (steady clock, ms)
     bool g_verify = false;
     bool g_ownCamera = false; // the default style: the game's own routine, except while a cage's team member waits outside
@@ -374,6 +377,12 @@ namespace vendetta_camera
         const uint32_t fighter = getRegU32(ctx, 4);
         const bool reads = (Ps2FastRead16(rdram, kMatchPadFlags) & 0x40u) == 0u && (Ps2FastRead8(rdram, fighter + 0x5BCu) & 1u) == 0u;
         g_originalPadRead(rdram, ctx, runtime);
+        const uint32_t index = (fighter - 0x22FE08u) / 0xCD8u;
+        if (index < 4u)
+        {
+            g_padDirections[index] = Ps2FastRead32(rdram, fighter + 0x668u) & 0xFu;
+            g_turned[index] = false;
+        }
         if (g_rig.facing == 0.0f || !reads || nowMs() - g_fightCameraAt.load() > 150)
             return;
         const float angle = g_rig.facing / 180.0f * kPi;
@@ -398,6 +407,11 @@ namespace vendetta_camera
             }
             held = (held & ~0xFu) | turned;
             Ps2FastWrite32(rdram, fighter + 0x668u, held);
+            if (index < 4u)
+            {
+                g_turned[index] = true;
+                g_turnedHeld[index] = held;
+            }
             Ps2FastWrite32(rdram, fighter + 0x66Cu, (held ^ Ps2FastRead32(rdram, fighter + 0x670u)) & held);
         }
         // the left stick
@@ -714,3 +728,12 @@ void vendetta_camera::chooseStyle(uint8_t *rdram, int style, bool save)
 }
 
 void installVendettaCamera(PS2Runtime &runtime) { vendetta_camera::install(runtime); }
+
+uint32_t vendetta_camera::padDirections(uint8_t *rdram, uint32_t fighter)
+{
+    const uint32_t index = (fighter - 0x22FE08u) / 0xCD8u, held = Ps2FastRead32(rdram, fighter + 0x668u);
+    // the turn's own word still there (this picture's pad read turned it): the pad's directions before it
+    if (index < 4u && g_turned[index] && held == g_turnedHeld[index])
+        return g_padDirections[index];
+    return held & 0xFu;
+}

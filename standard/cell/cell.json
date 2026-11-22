@@ -5,5 +5,12 @@
     "six sides, the side corners from the middle": 64.0,
     "the door's taps": 60,
     "breaking the door, momentum": 20
+  },
+  "climb": {
+    "steps to the top hold": 7,
+    "a step up": 4.8,
+    "a step's momentum": 0,
+    "onto the top of the cell": 1,
+    "a fall's way back, times": 0.2
   }
 }

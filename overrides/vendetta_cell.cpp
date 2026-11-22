@@ -24,10 +24,8 @@
 // them (config/patches.toml's jal at 0x13B3D8). A top-rope or running dive at someone across the wall is let go (the
 // game's own aim, FUN_0013a050 unchanged): the hit test finds nobody, so it misses, and the diver is held at the wall as
 // any carried body is. And a body carried by a clip (a throw, a fall out of the ring, a dive), which the walls' push
-// leaves alone, is held on its own
-// side: at each picture's start (before FUN_0011a600, the match's logic) a fighter whose hips have come within kKeep of
-// the cell's line is moved back, as FUN_0013e130 moves one (the anchor and the body points), and anyone of its side close
-// to it (the one it holds, or is held by) with it, so the pair's clips stay together.
+// leaves alone, is held on its own side, its hips and its limbs, by vendetta_wallkeep.cpp at each picture's start (the
+// cell hands it each fighter with the cell's pieces on its side: vendetta_cell_keepWalls).
 // The door (stage 3): the wall's pieces round the cell are the sides with the door's side cut at the door (its place
 // from the cell's model, vendetta_cage::cellDoor), the door a piece of its own, last in both chains of faces. It is
 // broken from inside: cross with the stick toward it, standing near it on the floor inside (state 2's checks 2 and 10,
@@ -54,6 +52,7 @@
 #include "vendetta_mods.h"
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
+#include "vendetta_wallkeep.h"
 
 #include <algorithm>
 #include <bit>
@@ -93,14 +92,12 @@ namespace vendetta_cell_walls
     constexpr uint32_t kFighters = 0x22FE08u, kFighterSize = 0xCD8u, kHips = 0x15Cu, kMovedPoints = 19u;
     constexpr float kKeep = 4.0f;      // a carried body's hips kept this far from the cell's line (the walls' push holds a
                                        // walker's at 4.5, more on a slanted side, so a walker is never moved by it)
-    constexpr float kTogether = 15.0f; // a fighter this near (hips to hips, on its side) is moved with it
     // the game's routines wrapped (each answers or goes on to what was there, as its last step)
     constexpr uint32_t kReceivers = 0x1288C8u;  // FUN_001288c8(f, kind, out[4]): who a strike / a grab may reach
     constexpr uint32_t kReach = 0x101D28u;      // FUN_00101d28(f, o, $f12 reach): o within reach of f
     constexpr uint32_t kGrabPair = 0x11DB38u;   // FUN_0011db38(grabber, grabbed): the pair the grab makes, 0 none
-    constexpr uint32_t kMatchLogic = 0x11A600u; // FUN_0011a600: the match's logic, once a picture
     constexpr uint32_t kHookBodyPush = 0x1DF7A0u; // jal from 0x13B3D8 (FUN_0013b268's loop), in place of lhu $v0, 0x5B2($s0)
-    PS2Runtime::RecompiledFunction g_receivers = nullptr, g_reach = nullptr, g_grabPair = nullptr, g_matchLogic = nullptr;
+    PS2Runtime::RecompiledFunction g_receivers = nullptr, g_reach = nullptr, g_grabPair = nullptr;
     bool g_wasFighting = false;
 
     // the cell's wall in pieces round it (each side, the door's side cut at the door), the door's last: each a stretch from
@@ -147,6 +144,7 @@ namespace vendetta_cell_walls
 
     bool g_ok = false, g_log = false;
     Numbers g_numbers;
+    vendetta_mods::Json g_climb; // cell.json's "climb": the climb's numbers over the cage's
     bool g_newMatch = true, g_on = false;
     uint32_t g_firstInner = 0u, g_firstOuter = 0u, g_end = 0u;
     std::vector<std::pair<float, float>> g_outline;
@@ -331,7 +329,7 @@ namespace vendetta_cell_walls
     }
 
     // the fighter's side this search. While the fight runs it is found by the hips at the fight's start (or when a test
-    // puts the fighter somewhere) and changes only through the broken door's doorway (keepOnSides). Before it, where the
+    // puts the fighter somewhere) and changes only through the broken door's doorway (eachPicture). Before it, where the
     // hips are, but kept within kSticky of the line (the walk in from the entrance)
     int sideOf(uint8_t *rdram, uint32_t fighter)
     {
@@ -453,38 +451,6 @@ namespace vendetta_cell_walls
         return u >= -0.5f && u <= g_doorWidth + 0.5f && std::fabs(v) < 8.0f;
     }
 
-    // the way that puts hips at (x, z) kKeep off every piece of the wall they are within the stretch of, on `side`
-    // (0 inside, 1 outside), the most needed first, up to three (a corner); false: nothing to do
-    bool keepOff(float x, float z, int side, float &vx, float &vz)
-    {
-        vx = vz = 0.0f;
-        const float sign = side ? 1.0f : -1.0f; // the own side along each piece's outward normal
-        for (int step = 0; step < 3; ++step)
-        {
-            float most = 0.001f;
-            int which = -1;
-            for (size_t i = 0; i < g_pieces.size(); ++i)
-            {
-                const Piece &p = g_pieces[i];
-                if (p.door && g_doorBroken)
-                    continue;
-                const float dx = p.bx - p.ax, dz = p.bz - p.az;
-                const float t = ((x - p.ax) * dx + (z - p.az) * dz) / (dx * dx + dz * dz);
-                if (t < 0.0f || t > 1.0f)
-                    continue;
-                const float need = kKeep - sign * ((x - p.ax) * p.nx + (z - p.az) * p.nz);
-                if (need > most && need < kBand + kKeep)
-                    most = need, which = static_cast<int>(i);
-            }
-            if (which < 0)
-                break;
-            const Piece &p = g_pieces[static_cast<size_t>(which)];
-            x += sign * p.nx * most, z += sign * p.nz * most;
-            vx += sign * p.nx * most, vz += sign * p.nz * most;
-        }
-        return vx != 0.0f || vz != 0.0f;
-    }
-
     // a line now and then for each kind of thing kept apart (with VENDETTA_CELLLOG)
     void keptApart(uint8_t *rdram, uint32_t a, uint32_t b, int kind, const char *what)
     {
@@ -496,93 +462,63 @@ namespace vendetta_cell_walls
                   << " state " << Ps2FastRead32(rdram, b + kState) << ")" << std::endl;
     }
 
-    // Each picture's start: a fighter through the broken door's doorway changes side; one in the doorway is moved toward
-    // its middle; one whose hips have come within kKeep of a piece of the wall from its own side (a clip that carries it,
-    // which the walls' push leaves alone) is moved back, with anyone of its side close to it; a door shake a hit stopped
-    // is ended
-    void keepOnSides(uint8_t *rdram)
+    // Each picture while the fight runs: a fighter through the broken door's doorway changes side; one in the doorway is
+    // moved toward its middle; a door shake a hit stopped is ended; then each fighter (but a shaker, placed by its own
+    // state) is handed to vendetta_wallkeep with the cell's pieces on its side (the door's while it stands), which keeps
+    // its hips and, while a move carries it, its limbs off them
+    void eachPicture(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
     {
-        struct Body
-        {
-            uint32_t fighter;
-            uint32_t player;
-            int side;
-            float x, z;
-        };
-        Body bodies[4];
-        int count = 0;
         for (int i = 0; i < 4; ++i)
-            if (const uint32_t f = fighterAt(i); present(rdram, f))
-                bodies[count++] = {f, Ps2FastRead32(rdram, f + kPlayer) & 3u, sideOf(rdram, f), readFloat(rdram, f + kHips),
-                                   readFloat(rdram, f + kHips + 8u)};
-        bool moved[4] = {};
-        for (int i = 0; i < count; ++i)
         {
-            Body &b = bodies[i];
-            DoorShake &shake = g_shakes[b.player];
-            if (shake.on && Ps2FastRead32(rdram, b.fighter + kState) != kShakeState)
+            const uint32_t f = fighterAt(i);
+            if (!present(rdram, f))
+                continue;
+            const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+            int side = sideOf(rdram, f);
+            float x = readFloat(rdram, f + kHips), z = readFloat(rdram, f + kHips + 8u);
+            DoorShake &shake = g_shakes[player];
+            if (shake.on && Ps2FastRead32(rdram, f + kState) != kShakeState)
             {
-                std::cerr << "[cell] player " << b.player << "'s shake of the door stopped (state "
-                          << Ps2FastRead32(rdram, b.fighter + kState) << "): the door keeps its damage, "
+                std::cerr << "[cell] player " << player << "'s shake of the door stopped (state "
+                          << Ps2FastRead32(rdram, f + kState) << "): the door keeps its damage, "
                           << static_cast<int>(g_doorDamage * 100.0f + 0.5f) << "%" << std::endl;
                 shake = DoorShake();
             }
-            if (shake.on || moved[i] || b.side < 0)
-                continue; // the door's shaker is placed by its own state
-            const float by = outsideBy(b.x, b.z);
-            const bool wrong = b.side == 0 ? by > 0.0f : by < 0.0f;
-            if (wrong && g_doorBroken && inDoorway(b.x, b.z))
+            if (shake.on || side < 0 || Ps2FastRead32(rdram, f + kState) == kShakeState)
+                continue; // the door's shaker, a climber and the climb's shaker are placed by their own state
+            const float by = outsideBy(x, z);
+            const bool wrong = side == 0 ? by > 0.0f : by < 0.0f;
+            if (wrong && g_doorBroken && inDoorway(x, z))
             {
-                b.side = 1 - b.side;
-                g_side[b.player] = b.side;
-                std::cerr << "[cell] player " << b.player << " through the doorway: now " << (b.side ? "outside" : "inside")
-                          << " (state " << Ps2FastRead32(rdram, b.fighter + kState) << ", hips " << b.x << ", " << b.z << ")"
-                          << std::endl;
-                continue;
+                side = 1 - side;
+                g_side[player] = side;
+                std::cerr << "[cell] player " << player << " through the doorway: now " << (side ? "outside" : "inside")
+                          << " (state " << Ps2FastRead32(rdram, f + kState) << ", hips " << x << ", " << z << ")" << std::endl;
             }
-            if (g_doorBroken && g_door >= 0)
+            else if (g_doorBroken && g_door >= 0)
             {
                 // in the doorway's mouth (nearer the line than a wall lets a body come): toward its middle
                 float u, v;
-                doorPlace(b.x, b.z, u, v);
+                doorPlace(x, z, u, v);
                 if (std::fabs(v) < kKeep + 0.7f && u > -1.5f && u < g_doorWidth + 1.5f)
                 {
                     const float lo = std::min(kFunnel, g_doorWidth * 0.5f), hi = std::max(g_doorWidth - kFunnel, lo);
                     const float shift = u < lo ? std::min(kFunnelStep, lo - u) : u > hi ? -std::min(kFunnelStep, u - hi) : 0.0f;
                     if (shift != 0.0f)
                     {
-                        moveBy(rdram, b.fighter, g_doorAlongX * shift, 0.0f, g_doorAlongZ * shift);
-                        b.x += g_doorAlongX * shift, b.z += g_doorAlongZ * shift;
+                        moveBy(rdram, f, g_doorAlongX * shift, 0.0f, g_doorAlongZ * shift);
                         if (g_log)
-                            std::cerr << "[cell] player " << b.player << " in the doorway: moved " << shift
-                                      << " toward its middle" << std::endl;
+                            std::cerr << "[cell] player " << player << " in the doorway: moved " << shift << " toward its middle"
+                                      << std::endl;
                     }
                 }
             }
-            float vx, vz;
-            if (!keepOff(b.x, b.z, b.side, vx, vz))
-                continue;
-            if (wrong) // nothing should get there: always said
-                std::cerr << "[cell] player " << b.player << " found past the cell's line by " << std::fabs(by) << " (state "
-                          << Ps2FastRead32(rdram, b.fighter + kState) << ", hips " << b.x << ", " << b.z << ", anchor "
-                          << readFloat(rdram, b.fighter + kX) << ", " << readFloat(rdram, b.fighter + kZ) << "): put back "
-                          << (b.side ? "outside" : "inside") << std::endl;
-            for (int j = 0; j < count; ++j)
-            {
-                const float dx = bodies[j].x - b.x, dz = bodies[j].z - b.z;
-                if (moved[j] || bodies[j].side != b.side || g_shakes[bodies[j].player].on ||
-                    (j != i && dx * dx + dz * dz > kTogether * kTogether))
-                    continue;
-                moveBy(rdram, bodies[j].fighter, vx, 0.0f, vz);
-                moved[j] = true;
-                if (g_log)
-                    std::cerr << "[cell] player " << bodies[j].player << " (state "
-                              << Ps2FastRead32(rdram, bodies[j].fighter + kState) << ") kept "
-                              << (b.side ? "outside" : "inside") << ": moved " << std::sqrt(vx * vx + vz * vz)
-                              << (j != i ? " with player " + std::to_string(b.player) : std::string()) << ", anchor now "
-                              << readFloat(rdram, bodies[j].fighter + kX) << ", " << readFloat(rdram, bodies[j].fighter + kZ)
-                              << std::endl;
-            }
+            vendetta_wallkeep::Fighter kept{f, {}};
+            const float sign = side ? 1.0f : -1.0f; // the kept side along each piece's outward normal
+            for (const Piece &pc : g_pieces)
+                if (!(pc.door && g_doorBroken))
+                    kept.walls.push_back({pc.ax, pc.az, pc.bx, pc.bz, sign * pc.nx, sign * pc.nz, g_numbers.height, kKeep});
+            out.push_back(std::move(kept));
         }
     }
 
@@ -710,6 +646,8 @@ namespace vendetta_cell_walls
         g_runtime = runtime;
         const uint32_t fighter = getRegU32(ctx, 4);
         const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+        if (vendetta_cage::cellClimbState(rdram, ctx, runtime))
+            return; // a climber on the cell's wall, or shaking one off it
         DoorShake &s = g_shakes[player];
         if (!s.on || g_door < 0)
         {
@@ -876,24 +814,11 @@ namespace vendetta_cell_walls
         answer(ctx, skip);
     }
 
-    void matchLogic(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
-    {
-        if (g_on && !g_newMatch)
-        {
-            const bool now = fighting(rdram);
-            if (now && !g_wasFighting) // the fight starts: each side found again by the hips
-                std::fill(std::begin(g_side), std::end(g_side), -1);
-            g_wasFighting = now;
-            if (now)
-                keepOnSides(rdram);
-        }
-        g_matchLogic(rdram, ctx, runtime);
-    }
-
     // cell.json, beside the cell's model
     void readFile()
     {
         g_numbers = Numbers{};
+        g_climb = vendetta_mods::Json{};
         const std::filesystem::path path = vendetta_cell::cellFolder() / "cell.json";
         std::error_code ec;
         if (!std::filesystem::is_regular_file(path, ec))
@@ -937,6 +862,8 @@ namespace vendetta_cell_walls
                 if (!used)
                     std::cerr << "[cell] cell.json: \"" << key << "\" not used" << std::endl;
             }
+        if (const vendetta_mods::Json *climb = root.find("climb"); climb && climb->isObject())
+            g_climb = *climb;
         std::cerr << "[cell] " << path.string() << ": walls " << g_numbers.walls << ", height " << g_numbers.height
                   << ", six sides' side corners " << g_numbers.sixCorner << ", the door's taps " << g_numbers.doorTaps
                   << ", breaking the door's momentum " << g_numbers.doorMomentum << std::endl;
@@ -1013,7 +940,70 @@ bool vendetta_cell::slanted(uint8_t *rdram, uint32_t wall)
            std::fabs(readFloat(rdram, wall + 0x38u)) > 0.01f;
 }
 
+// vendetta_wallkeep.cpp, each picture: the fight's start finds each side again; while the fight runs, each fighter and the
+// cell's pieces on its side
+void vendetta_cell_keepWalls(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
+{
+    using namespace vendetta_cell_walls;
+    if (!g_on || g_newMatch)
+        return;
+    const bool now = fighting(rdram);
+    if (now && !g_wasFighting)
+        std::fill(std::begin(g_side), std::end(g_side), -1);
+    g_wasFighting = now;
+    if (now)
+        eachPicture(rdram, out);
+}
+
 bool vendetta_cell::apart(uint8_t *rdram, uint32_t a, uint32_t b) { return vendetta_cell_walls::apartNow(rdram, a, b); }
+
+CageNumbers vendetta_cell::climbNumbers()
+{
+    using namespace vendetta_cell_walls;
+    CageNumbers n = vendetta_cage::cageFile().numbers;
+    const float wireDepth = n.walls - n.wires; // the cage's wires this far inside its walls: the cell's the same
+    n.walls = g_numbers.walls;
+    n.wires = g_numbers.walls - wireDepth;
+    n.height = g_numbers.height;
+    n.stepCost = 0.0f;
+    n.steps = 7;
+    n.ontoCell = 1;
+    n.fallBack = 0.2f;
+    if (g_climb.isObject())
+    {
+        std::vector<std::string> skipped;
+        vendetta_cage::applyClimbNumbers(g_climb, n, skipped);
+        static size_t told = 0; // once a run each
+        for (const std::string &s : skipped)
+            if (told++ < 20u)
+                std::cerr << "[cell] cell.json: climb " << s.substr(8) << " not used" << std::endl;
+    }
+    return n;
+}
+
+bool vendetta_cell::climbSide(uint8_t *rdram, uint32_t fighter, CageSide &side)
+{
+    using namespace vendetta_cell_walls;
+    if (!on(rdram) || !(Ps2FastRead16(rdram, fighter + kPlace) & kOnFloor) || sideOf(rdram, fighter) != 1)
+        return false;
+    const float x = readFloat(rdram, fighter + kHips), z = readFloat(rdram, fighter + kHips + 8u);
+    const uint32_t held = Ps2FastRead32(rdram, fighter + kHeld) & 0xFu;
+    float best = 1e9f;
+    for (const Piece &pc : g_pieces)
+    {
+        if (pc.door)
+            continue;
+        const float tx = pc.nz, tz = -pc.nx;
+        const float v = (x - pc.ax) * pc.nx + (z - pc.az) * pc.nz; // out from the wall's line
+        const float a0 = pc.ax * tx + pc.az * tz, a1 = pc.bx * tx + pc.bz * tz, u = x * tx + z * tz;
+        if (v <= 0.0f || v > 10.0f || u < std::min(a0, a1) - 1.0f || u > std::max(a0, a1) + 1.0f ||
+            !(held & stickInto(pc.nx, pc.nz)) || v >= best)
+            continue;
+        best = v;
+        side = CageSide{pc.nx, pc.nz, pc.ax * pc.nx + pc.az * pc.nz, a0, a1};
+    }
+    return best < 1e9f;
+}
 
 void installVendettaCell(PS2Runtime &runtime)
 {
@@ -1038,7 +1028,6 @@ void installVendettaCell(PS2Runtime &runtime)
     const Wrap wraps[] = {{kReceivers, &g_receivers, receivers, "FUN_001288c8"},
                           {kReach, &g_reach, reach, "FUN_00101d28"},
                           {kGrabPair, &g_grabPair, grabPair, "FUN_0011db38"},
-                          {kMatchLogic, &g_matchLogic, matchLogic, "FUN_0011a600"},
                           {kEdgeCross, &g_edgeCross, edgeCross, "FUN_0013c098"},
                           {kGrabCheck, &g_grabCheck, grabCheck, "FUN_0013d158"}};
     for (const Wrap &w : wraps)

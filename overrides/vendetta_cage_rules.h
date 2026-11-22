@@ -25,7 +25,7 @@
 #define CAGE_RULES_API
 #endif
 
-#define CAGE_RULES_VERSION 9
+#define CAGE_RULES_VERSION 10
 
 /* The cage's clips by the numbers they had in the game they were converted from; the hang at the rope hold is the hang
  * a second time, with its own playback record (the top rope bent to the foot). */
@@ -69,6 +69,12 @@
 #define CAGE_CLIP_LOSE_GRIP 0x3240
 #define CAGE_CLIP_FALLING 0x3241
 #define CAGE_CLIP_LAND 0x3242
+/* The top of a Hell in a Cell (version 10): onto the cell's top from where onto the top (3249) ends, no turn, ending on
+ * the game's turnbuckle crouch (H201) facing across the top; crouched there (the cell's own clip of that number, else the
+ * caller plays H201); back down (onto the cell's top backwards, then CAGE_CLIP_OFF_TOP) */
+#define CAGE_CLIP_ONTO_CELL 0x3267
+#define CAGE_CLIP_CELL_REST 0x3268
+#define CAGE_CLIP_OFF_CELL 0x3269
 /* The shaker's (played by the caller, not the rules): grab the cage, shaking (a loop), let go */
 #define CAGE_CLIP_SHAKE_GRAB 0x3238
 #define CAGE_CLIP_SHAKE 0x3239
@@ -104,6 +110,9 @@
 #define CAGE_PHASE_HANG_OUTSIDE 25 /* version 7, after over the truss: hanging from the truss outside, to the clip's end */
 #define CAGE_PHASE_FALL_OUTSIDE 26 /* let go: dropping to the floor outside */
 #define CAGE_PHASE_LAND_OUTSIDE 27 /* landing on the feet on the floor: at its end landed, standing outside */
+#define CAGE_PHASE_ONTO_CELL 28  /* version 10, "onto the top of the cell": from onto the top up onto the cell's top */
+#define CAGE_PHASE_ON_CELL 29    /* crouched on the cell's top: a tap of down climbs back down */
+#define CAGE_PHASE_OFF_CELL 30   /* back down to crouched on top, then down from the top to the hang */
 
 /* The body points the ten rooms belong to (the game's 20 body points, FUN_00131438): chest, head, left elbow, left
  * fist, right elbow, right fist, left knee, left ankle, right knee, right ankle */
@@ -164,6 +173,11 @@ typedef struct CageNumbers
     float fallGravity;      /* "the fall into the ring, times gravity": how hard the fall back into the ring (shaken
                                off: the one pose held, 3241) falls (version 9; 1 = as a body really falls, what it
                                was before the number) */
+    int32_t ontoCell;       /* "onto the top of the cell" (version 10): 1 = at the top (ESCAPE off) onto the cell's top
+                               (CAGE_CLIP_ONTO_CELL) and crouched there, not onto the truss; 0 = the cage's truss */
+    float fallBack;         /* "a fall's way back, times" (version 10): how much of losing the grip's way back from the
+                               wall a fall keeps (1 = all of it, the cage's; a cell's narrow floor outside it less: the
+                               climber drops more nearly straight down) */
 } CageNumbers;
 
 typedef struct CagePoint
@@ -207,6 +221,8 @@ typedef struct CageHeights
                                       drop and the landing; 0: the climb down the outside and the drop, as before */
     float landOut[3];              /* the landing outside's first frame: the hips (clip space x, y, z): the drop ends
                                       when the hips are that high over the floor, the anchor put under them */
+    float cellTop[3];              /* version 10: onto the cell's top's last root to the crouch's first (no turn): the
+                                      anchor moved along, up, out (cage_rules_work_out_cell_top) */
 } CageHeights;
 
 /* A climber, kept by the caller and handed back each picture */
@@ -239,7 +255,23 @@ typedef struct CageClimber
     int32_t knocked;      /* shaken while it can't dangle at once (getting on, a step, back down): it dangles at the hang */
     float startOut;       /* where the climb started, out: a fall lands back there */
     float fallSpeed, fallFromOut, fallFromY; /* falling: its speed (down), where it began */
+    /* version 10: the climber's own ground (the mat 10.5 in the ring, the floor 0 outside it: getting on, letting go and a
+     * fall land there, the top is "the cage's height" over it), and its side's frame: the rules work on every side as on
+     * one at "the cage's walls" climbed from inside. nx, nz is the way the climber faces the wall (from outside it points
+     * to the middle), out and along are measured in that frame: out = the world place along (nx, nz) + offOut, along =
+     * along (tx, tz) + offAlong (both 0 for a regular cage climbed from inside: cage_rules_start) */
+    float ground;
+    float offOut, offAlong;
 } CageClimber;
+
+/* A wall to climb (version 10): its outward normal (from the middle), its line's distance from the middle along it,
+ * and its ends along (tx, tz) = (nz, -nx) */
+typedef struct CageSide
+{
+    float nx, nz;
+    float distance;
+    float alongFrom, alongTo;
+} CageSide;
 
 /* The body this picture (the last pose, at the anchor last handed out), each as (out, along, up) from that anchor:
  * a CagePoint's x = out, y = along, z = up */
@@ -311,6 +343,11 @@ CAGE_RULES_API int32_t cage_rules_work_out_heights(const CageNumbers *numbers, c
                                                    const CageClipFrame *landFirst, const CageClipFrame *landOutFirst,
                                                    CageHeights *heights);
 
+/* Version 10: the cell's top from its clips: onto the cell's top's last frame and the crouch's first (as posed); call
+ * after cage_rules_work_out_heights (which clears it) */
+CAGE_RULES_API void cage_rules_work_out_cell_top(const CageClipFrame *ontoCellLast, const CageClipFrame *restFirst,
+                                                 CageHeights *heights);
+
 /* A climber can be shaken now (on the cage, before getting onto the truss: stage 1 and 2 included): 1 / 0 */
 CAGE_RULES_API int32_t cage_rules_can_be_shaken(const CageClimber *climber);
 
@@ -330,6 +367,14 @@ CAGE_RULES_API float cage_rules_rope_hold(const CageHeights *heights);
  * the anchor and facing to hand the fighter (the clip, getting on blended in, starts at the first picture) */
 CAGE_RULES_API void cage_rules_start(const CageNumbers *numbers, int32_t sides, float x, float y, float z,
                                      CageClimber *climber, CagePictureOut *out);
+
+/* Version 10: a climb starting at a wall the caller names (a cell's side: any length, any distance, climbed from
+ * inside or outside: outside when the place is past the wall's line), the climber's ground the place's height y */
+CAGE_RULES_API void cage_rules_start_side(const CageNumbers *numbers, const CageSide *side, float x, float y, float z,
+                                          CageClimber *climber, CagePictureOut *out);
+
+/* Version 10: a place in the climber's frame (out, along) in the world (x, z) */
+CAGE_RULES_API void cage_rules_world(const CageClimber *climber, float out, float along, float *x, float *z);
 
 /* One picture of the climb. 0 = the climber isn't climbing (phase none: the caller makes it stand). */
 CAGE_RULES_API int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *heights, CageClimber *climber,
