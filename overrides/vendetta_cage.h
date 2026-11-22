@@ -161,6 +161,12 @@ namespace vendetta_cage
     bool climberSide(uint8_t *rdram, uint32_t fighter, float &nx, float &nz, float &along);
     void doorTo(bool open, float pictures);
     float doorOpen();
+    // A cell's door (vendetta_cage_draw.cpp, the cell's model read at the match's start): its hinge's and latch's place;
+    // false when the model has none. cellDoorBroken: its broken door drawn instead of the leaf (the .vcage's version 4).
+    // doorRattle: the leaf kicked that far open (0 to 1 of the quarter turn) and swinging back shut over so many pictures
+    bool cellDoor(float &hingeX, float &hingeZ, float &latchX, float &latchZ);
+    void cellDoorBroken(bool broken);
+    void doorRattle(float amount, float pictures);
     // (vendetta_cage_climb.cpp) one of the cage's clips posed on this fighter's own skeleton: the hips' farthest place
     // straight ahead or behind (the largest |z| in the clip's own space: x the wrestler's left, z ahead), at which frame,
     // the clip's last frame and, if asked, the hips at its first frame; false when the clip or the model can't be read.

@@ -42,7 +42,8 @@
 // animations\*.bin (vendetta_cage::cageFolder), named by their first word (the number they had in the game they were
 // converted from, e.g. "3203 Climb onto the cage.bin"), as new clips after the mods' (vendetta_cage_climb.cpp asks for
 // them by that number, cageClip), each with its rope bends, sounds, speed and loop from the folder's cage.json
-// (vendetta_cage_file.h). Without mods the loader still runs when that folder has clips.
+// (vendetta_cage_file.h). Without mods the loader still runs when that folder has clips. A Hell in a Cell match
+// (vendetta_cell.h) gets them too (the door's shake plays the cage's), without their rope bends.
 //
 // VENDETTA_MODS=0        the plain game (mods\ ignored; the hooks pass straight through, nothing is changed)
 // VENDETTA_MODLOG=1      every animation, move, slot and sound list each match puts in (vendetta_mods.h)
@@ -56,6 +57,7 @@
 #include "game_overrides.h"
 #include "runtime/ee_scheduler.h"
 #include "vendetta_cage.h"
+#include "vendetta_cell.h"
 #include "vendetta_cage_file.h"
 #include "vendetta_clipsounds.h"
 #include "vendetta_mods.h"
@@ -550,7 +552,8 @@ namespace vendetta_animations
     }
     std::unordered_map<uint32_t, uint32_t> g_cageIds; // this match's cage clips: their number -> the clip id
     std::unordered_map<uint32_t, const std::vector<uint8_t> *> g_cageBytes; // and -> its bytes (g_modClips', this match)
-    bool g_builtCage = false;                           // the last build was a cage match's
+    bool g_builtCage = false;                           // the last build was a cage match's (or a cell's: the cage's clips)
+    bool g_builtCell = false;                           // the last build was a cell match's (the cage's clips, no rope bends)
 
     enum class State
     {
@@ -970,7 +973,7 @@ namespace vendetta_animations
                 const std::string key = onRope ? std::string(vendetta_cage::kHangOnRopeKey) : vendetta_cage::clipKey(n);
                 const std::string clipOf = onRope ? vendetta_cage::clipKey(0x3204u) : key;
                 std::vector<vendetta_moves::PlainWindow> windows;
-                if (const auto bends = cage.ropeBends.find(key); bends != cage.ropeBends.end())
+                if (const auto bends = cage.ropeBends.find(key); bends != cage.ropeBends.end() && !g_builtCell)
                     for (const vendetta_cage::CageWindow &w : bends->second)
                         windows.push_back({w.from, w.to, w.what});
                 uint32_t speed = 100u;
@@ -1355,13 +1358,18 @@ namespace vendetta_animations
             std::array<int32_t, 4> records{};
             for (uint32_t p = 0; p < 4u; ++p)
                 records[p] = static_cast<int32_t>(read32(kMatchRecords + 4u * p));
-            const bool cage = vendetta_cage::cageMatch(rdram);
-            const std::filesystem::path changed = g_built && !g_newLoad && records == g_builtFor && cage == g_builtCage
+            // a cell match plays the cage's clips too (the door's shake), without their rope bends (no ropes there)
+            const bool cell = vendetta_cell::cellMatch(rdram);
+            const bool cage = vendetta_cage::cageMatch(rdram) || cell;
+            const std::filesystem::path changed = g_built && !g_newLoad && records == g_builtFor && cage == g_builtCage &&
+                                                          cell == g_builtCell
                                                       ? changedFile()
                                                       : std::filesystem::path();
-            if (!g_built || g_newLoad || records != g_builtFor || cage != g_builtCage || !changed.empty())
+            if (!g_built || g_newLoad || records != g_builtFor || cage != g_builtCage || cell != g_builtCell ||
+                !changed.empty())
             {
                 g_builtCage = cage;
+                g_builtCell = cell;
                 if (!changed.empty())
                     std::cerr << "[match] " << changed.string() << " changed: the match's mods read again" << std::endl;
                 if (g_marked)

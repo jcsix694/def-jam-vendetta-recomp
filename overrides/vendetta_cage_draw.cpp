@@ -23,8 +23,8 @@
 // Hell in a Cell's cell (vendetta_cell.cpp) is drawn the same way from its own model, cell4.vcage / cell6.vcage in the
 // cell's folder (no cell is built here: without its file nothing is drawn): each side at the cell's own distance (the
 // six-sided cell's slanted sides nearer than its front and back), and its roof (the file's version 3 marks the roof's
-// polygons) fading away as the fight camera rises to the roof's height, so a fight on the floor behind the ring, which
-// the camera watches from high up, is seen through it.
+// polygons) fading to half as strong as the fight camera rises over the roof's height (as the sides facing the camera),
+// so a fight on the floor behind the ring, which the camera watches from high up, is seen through it.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
@@ -89,6 +89,7 @@ namespace vendetta_cage_draw
         bool upright = false; // an upright tube: fades as the camera comes near it, as the game's ring posts
         bool door = false;    // part of the door's leaf: turned about the hinges as the door swings
         bool roof = false;    // part of a cell's roof: no side of its own, faded as the camera rises to it
+        bool broken = false;  // part of a cell's broken door: drawn instead of the leaf once the door is broken
         float cx = 0.0f, cz = 0.0f;
     };
 
@@ -217,6 +218,7 @@ namespace vendetta_cage_draw
     float g_doorOpen = 0.0f; // 0 shut .. 1 open: the leaf turned 90 degrees outward about its hinges
     bool g_doorToOpen = false;  // where it is swinging to, and how much a picture
     float g_doorStep = 1.0f / 30.0f;
+    bool g_doorBroken = false; // a cell's door broken: its broken door drawn, the leaf not
     bool g_modelsRead = false, g_cellModelsRead = false, g_modelImagesMade = false, g_cellImagesMade = false;
 
     uint32_t log2of(uint32_t v)
@@ -230,7 +232,7 @@ namespace vendetta_cage_draw
     // a .vcage file: "VCAG", the version (1 to 3), the pictures {name[32], width, height, flags (1 see-through), RGBA
     // (alpha 0-128)}, the polygons {picture, n, n x (x, y, z, s, t)}; version 2 then has the door: how many of the
     // polygons are its leaf, their numbers, and the hinges' and the latch's (x, z); version 3 then the roof: how many of
-    // the polygons are a cell's roof, their numbers
+    // the polygons are a cell's roof, their numbers; version 4 then the broken door: how many polygons, their numbers
     bool readModel(const std::filesystem::path &path, Model &m, uint32_t firstId)
     {
         std::ifstream in(path, std::ios::binary);
@@ -244,7 +246,7 @@ namespace vendetta_cage_draw
         char magic[4] = {};
         in.read(magic, 4);
         const uint32_t version = std::memcmp(magic, "VCAG", 4) == 0 ? u32() : 0u;
-        if (version < 1u || version > 3u)
+        if (version < 1u || version > 4u)
             return false;
         const uint32_t images = u32();
         if (images == 0u || images > 8u)
@@ -327,6 +329,18 @@ namespace vendetta_cage_draw
             for (size_t k = 0; k < m.pieces.size(); ++k)
                 m.pieces[k].roof = roof[pieceOf[k]] != 0;
         }
+        if (version >= 4u && in)
+        {
+            const uint32_t count = u32();
+            if (!in || count > polys)
+                return false;
+            std::vector<uint8_t> broken(polys, 0);
+            for (uint32_t i = 0; i < count; ++i)
+                if (const uint32_t n = u32(); n < polys)
+                    broken[n] = 1;
+            for (size_t k = 0; k < m.pieces.size(); ++k)
+                m.pieces[k].broken = broken[pieceOf[k]] != 0;
+        }
         m.ok = static_cast<bool>(in);
         return m.ok;
     }
@@ -347,13 +361,15 @@ namespace vendetta_cage_draw
             const std::filesystem::path path = folder / (cell ? cellNames[i] : cageNames[i]);
             if (readModel(path, m, (cell ? 0x52000030u : 0x52000010u) + 0x10u * i))
             {
-                size_t roof = 0;
+                size_t roof = 0, broken = 0;
                 for (const Piece &p : m.pieces)
-                    roof += p.roof ? 1u : 0u;
+                    roof += p.roof ? 1u : 0u, broken += p.broken ? 1u : 0u;
                 std::cerr << (cell ? "[cell] the cell's" : "[cage] the cage's") << " model for " << (i ? "six sides" : "the square")
                           << ": " << m.images.size() << " pictures, " << m.pieces.size() << " pieces"
                           << (m.hasDoor ? ", a door" : ", no door marked")
-                          << (cell ? ", " + std::to_string(roof) + " of the roof" : std::string()) << " (" << path.string() << ")"
+                          << (cell ? ", " + std::to_string(roof) + " of the roof, " + std::to_string(broken) + " of the broken door"
+                                   : std::string())
+                          << " (" << path.string() << ")"
                           << std::endl;
             }
             else
@@ -755,9 +771,11 @@ namespace vendetta_cage_draw
         }
         auto alphaOf = [&](const Piece &p) {
             if (p.roof)
-                // a cell's roof: all of it with the camera 12 or more under it, fading as the camera rises, gone 3 over
-                // it (a fight on the floor behind the ring is watched from up there)
-                return static_cast<int>(kSolid * std::clamp((g_roofTop + 3.0f - eyeY) / 15.0f, 0.0f, 1.0f));
+                // a cell's roof: all of it with the camera 12 or more under it, fading as the camera rises to half as
+                // strong 3 over it, as the sides facing the camera (a fight on the floor behind the ring is watched from
+                // up there, through it), never gone
+                return kNearAlpha + static_cast<int>((kSolid - kNearAlpha) *
+                                                     std::clamp((g_roofTop + 3.0f - eyeY) / 15.0f, 0.0f, 1.0f));
             const bool towardCamera = p.sideB < 0 ? facing[p.side] : facing[p.side] && facing[p.sideB];
             int a = towardCamera ? kNearAlpha : kSolid;
             if (p.upright) // as the game fades its ring posts near the camera: 0.4 of it at the camera, all of it from 50 away
@@ -828,7 +846,8 @@ namespace vendetta_cage_draw
                     for (size_t i = 0; i < g_pieces.size(); ++i)
                     {
                         const Piece &p = g_pieces[i];
-                        if (p.image != static_cast<int>(im) || (alphas[i] < kSolid) != nearPass || alphas[i] <= 0)
+                        if (p.image != static_cast<int>(im) || (alphas[i] < kSolid) != nearPass || alphas[i] <= 0 ||
+                            (p.broken && !g_doorBroken) || (p.door && g_doorBroken))
                             continue;
                         if (!bound)
                         {
@@ -934,6 +953,32 @@ bool vendetta_cage::door(float &hingeX, float &hingeZ, float &latchX, float &lat
         return false;
     hingeX = m.hinge[0], hingeZ = m.hinge[1], latchX = m.latch[0], latchZ = m.latch[1];
     return true;
+}
+
+bool vendetta_cage::cellDoor(float &hingeX, float &hingeZ, float &latchX, float &latchZ)
+{
+    using namespace vendetta_cage_draw;
+    const Model &m = g_cellModels[vendetta_ring::activeSides() == 6 ? 1 : 0];
+    if (!m.ok || !m.hasDoor)
+        return false;
+    hingeX = m.hinge[0], hingeZ = m.hinge[1], latchX = m.latch[0], latchZ = m.latch[1];
+    return true;
+}
+
+void vendetta_cage::cellDoorBroken(bool broken)
+{
+    using namespace vendetta_cage_draw;
+    g_doorBroken = broken;
+    if (broken)
+        g_doorOpen = 0.0f, g_doorToOpen = false;
+}
+
+void vendetta_cage::doorRattle(float amount, float pictures)
+{
+    using namespace vendetta_cage_draw;
+    g_doorOpen = std::max(g_doorOpen, std::clamp(amount, 0.0f, 1.0f));
+    g_doorToOpen = false;
+    g_doorStep = g_doorOpen / std::max(pictures, 1.0f);
 }
 
 void vendetta_cage::doorTo(bool open, float pictures)

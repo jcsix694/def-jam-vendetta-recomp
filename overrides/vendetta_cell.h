@@ -16,6 +16,9 @@ namespace vendetta_cell
         float height = 72.0f;    // "the cell's height": from the floor to its top
         float sixCorner = 64.0f; // "six sides, the side corners from the middle": the six-sided cell's corners on the x
                                  // axis, pulled in from a regular hexagon's (71.6 for walls at 62) to leave room outside
+        float doorTaps = 60.0f;  // "the door's taps": the taps that break the door (the cage's top's two bars, 30 + 30),
+                                 // times the cage's momentum factor (more with an empty meter, fewer with a full one)
+        float doorMomentum = 20.0f; // "breaking the door, momentum": the breaker's momentum for it
     };
 
     // This match is Hell in a Cell (the rule word's kRuleCell, vendetta_cage.h)
@@ -37,4 +40,10 @@ namespace vendetta_cell
     uint32_t walls(uint8_t *rdram, uint32_t fighter, uint32_t gameList, uint32_t list);
     // A wall of the cell's not along an axis (the six-sided cell's slanted sides): the push goes along both axes
     bool slanted(uint8_t *rdram, uint32_t wall);
+    // While the fight runs: a wall of the cell between two fighters (the line between their hips crosses it; the broken
+    // door's doorway is no wall): nothing reaches across it
+    bool apart(uint8_t *rdram, uint32_t a, uint32_t b);
+    // The match's start, after the cage's (vendetta_cage_climb.cpp sets state 102's routine for a cage match): in a cell
+    // match state 102 is the door's shake
+    void stateTableForMatch(uint8_t *rdram);
 }

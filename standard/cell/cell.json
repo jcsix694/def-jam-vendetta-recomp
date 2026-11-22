@@ -2,6 +2,8 @@
   "numbers": {
     "the cell's walls from the middle": 62.0,
     "the cell's height": 72.0,
-    "six sides, the side corners from the middle": 64.0
+    "six sides, the side corners from the middle": 64.0,
+    "the door's taps": 60,
+    "breaking the door, momentum": 20
   }
 }

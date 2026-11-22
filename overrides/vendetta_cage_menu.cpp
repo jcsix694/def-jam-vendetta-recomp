@@ -655,6 +655,7 @@ namespace vendetta_cage_menu
         vendetta_cell::matchStarting(rdram);
         vendetta_cage::prepareDraw(rdram, *runtime);
         vendetta_cage::climbMatchStarting(rdram, *runtime);
+        vendetta_cell::stateTableForMatch(rdram);
         g_originalInit(rdram, ctx, runtime);
     }
 

@@ -47,6 +47,7 @@ void installVendettaWrestlers(PS2Runtime &runtime); // vendetta_wrestlers.cpp: n
 void installVendettaModCheck(PS2Runtime &runtime); // vendetta_modcheck.cpp: a project whose mods have problems doesn't start
 void installVendettaArenas(PS2Runtime &runtime);    // vendetta_arenas.cpp: the arena drawn by our code (VENDETTA_ARENADRAW)
 void installVendettaWrestlerDraw(PS2Runtime &runtime); // vendetta_wrestlerdraw.cpp: the wrestlers drawn by our code (VENDETTA_WRESTLERDRAW)
+void installVendettaBodyAlpha(PS2Runtime &runtime);   // vendetta_bodyalpha.cpp: the wrestlers' bodies with the alpha test (VENDETTA_BODYALPHA)
 void installVendettaVoiceLines(PS2Runtime &runtime); // vendetta_voicelines.cpp: a mod wrestler's own intro / win lines, from PC memory
 void installVendettaMenus(PS2Runtime &runtime);      // vendetta_menus.cpp: menu themes (the menus' pictures from mods)
 void installVendettaMusic(PS2Runtime &runtime);      // vendetta_music.cpp: music themes
@@ -607,6 +608,7 @@ namespace
         installVendettaWrestlers(runtime);
         installVendettaArenas(runtime);
         installVendettaWrestlerDraw(runtime);
+        installVendettaBodyAlpha(runtime);
         installVendettaVoiceLines(runtime);
         installVendettaMenus(runtime); // after the wrestlers' and arenas' picture hooks: it wraps them
         installVendettaVideos(runtime);

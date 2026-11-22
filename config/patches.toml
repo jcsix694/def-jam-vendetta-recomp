@@ -54,6 +54,9 @@ instructions = [
   { address = "0x0011d4ec", value = "0x0c077de2" }, # jal 0x1DF788 (was jal FUN_0011f7a8): the catch at an edge, its rope
   { address = "0x00128564", value = "0x0c077de3" }, # jal 0x1DF78C (was jal FUN_001310f0): state 19 into a rope, the chance of going over
   { address = "0x001150fc", value = "0x0c077de4" }, # jal 0x1DF790 (was jal FUN_00101680): the dodged runner at a rope, its state
+  # Hell in a Cell (overrides/vendetta_cell.cpp): the body push FUN_0013b268 skips a fighter across the cell's wall; the
+  # hook answers the replaced load (and its delay slot's mask) for everyone else
+  { address = "0x0013b3d8", value = "0x0c077de8" }, # jal 0x1DF7A0 (was lhu $v0, 0x5B2($s0)): the other fighter's 0x80 (left out)
   # The sound step FUN_001b05e0 names bank 1 clips up to 4095 from a table in the store's fixed area at 0x02001000
   # (was 2,002, from 0x0025A790): overrides/vendetta_clipsounds.cpp copies the game's names there and names new clips.
   { address = "0x001b06c8", value = "0x2ac21000" }, # slti $v0, $s6, 0x1000 (was 0x7D3)
