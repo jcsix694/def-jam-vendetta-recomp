@@ -57,6 +57,18 @@ instructions = [
   # Hell in a Cell (overrides/vendetta_cell.cpp): the body push FUN_0013b268 skips a fighter across the cell's wall; the
   # hook answers the replaced load (and its delay slot's mask) for everyone else
   { address = "0x0013b3d8", value = "0x0c077de8" }, # jal 0x1DF7A0 (was lhu $v0, 0x5B2($s0)): the other fighter's 0x80 (left out)
+  # the pinned's state routine FUN_001193e8 (states 83 / 106) in Hell in a Cell: a pin anywhere counts as in the ring
+  # (the kick-out time, the tapping bar, the counter not running down), the rope break the game's own (in the ring only);
+  # each hook answers the replaced load already masked as the instruction in its delay slot would have (that slot runs
+  # before the hook, on the old value)
+  { address = "0x001194a8", value = "0x0c077dea" }, # jal 0x1DF7A8 (was lhu $v0, 0x5AC($s0)): step 0, in the ring (& 4)
+  { address = "0x00119570", value = "0x0c077deb" }, # jal 0x1DF7AC (was lhu $v0, 4($v1)): step 1, the pinfall rule (& 4) for the bar
+  { address = "0x001197a0", value = "0x0c077dec" }, # jal 0x1DF7B0 (was lhu $v0, 0x5AC($s0)): step 1, in the ring (& 4) for the rope break
+  { address = "0x00119600", value = "0x0c077ded" }, # jal 0x1DF7B4 (was lhu $v0, 0x5AC($s0)): step 1, on the floor (& 0x10): the counter runs down
+  # the walk to a pin FUN_0013d718 (state 103 / 104) needs both in the ring: in Hell in a Cell both count as in it
+  { address = "0x0013d74c", value = "0x0c077dee" }, # jal 0x1DF7B8 (was and $v0, $v0, $v1): both places' ring bits ($v1 kept)
+  # the computer's pin try FUN_0010fe20 refuses one on the floor ("I am outside"): in Hell in a Cell it may
+  { address = "0x0010fe64", value = "0x0c077def" }, # jal 0x1DF7BC (was lhu $v0, 0x5AC($s0)): its floor bit (& 0x10)
   # The sound step FUN_001b05e0 names bank 1 clips up to 4095 from a table in the store's fixed area at 0x02001000
   # (was 2,002, from 0x0025A790): overrides/vendetta_clipsounds.cpp copies the game's names there and names new clips.
   { address = "0x001b06c8", value = "0x2ac21000" }, # slti $v0, $s6, 0x1000 (was 0x7D3)

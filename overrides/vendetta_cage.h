@@ -163,6 +163,11 @@ namespace vendetta_cage
     // (vendetta_cage_climb.cpp) a computer that came down off the cage to shake a higher climber: true once, when it is
     // off the cage
     bool cpuDroppedToShake(uint8_t *rdram, uint32_t fighter);
+    // (vendetta_cage_cpu.cpp) Hell in a Cell: a computer is let onto the cell's wall (from the strip) or off the roof
+    // only when its own plan says so (a player always may)
+    bool cellCpuMayClimb(uint8_t *rdram, uint32_t fighter);
+    // (vendetta_cage_climb.cpp) a fighter on the cell's wall that got there from the roof (on its way down)
+    bool cellClimbingDown(uint8_t *rdram, uint32_t fighter);
     // (vendetta_cage_climb.cpp) a fighter on the cage: the side it is on and its place along it
     bool climberSide(uint8_t *rdram, uint32_t fighter, float &nx, float &nz, float &along);
     void doorTo(bool open, float pictures);

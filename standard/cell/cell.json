@@ -4,7 +4,14 @@
     "the cell's height": 58.6667,
     "six sides, the side corners from the middle": 64.0,
     "the door's taps": 60,
-    "breaking the door, momentum": 20
+    "breaking the door, momentum": 20,
+    "computer: a climb's chance a second": 0.02,
+    "computer: more chance a minute of the fight": 0.01,
+    "computer: a climb's chance a second, most": 0.06,
+    "computer: a climb's chance a second, every opponent down and hurt": 0.3,
+    "computer: seconds before following its opponent up": 1.0,
+    "computer: seconds on the roof before climbing down after its opponent": 1.5,
+    "computer: seconds alone on the roof before climbing down": 10.0
   },
   "climb": {
     "steps to the top hold": 4,

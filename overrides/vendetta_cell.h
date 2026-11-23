@@ -22,6 +22,14 @@ namespace vendetta_cell
         float doorTaps = 60.0f;  // "the door's taps": the taps that break the door (the cage's top's two bars, 30 + 30),
                                  // times the cage's momentum factor (more with an empty meter, fewer with a full one)
         float doorMomentum = 20.0f; // "breaking the door, momentum": the breaker's momentum for it
+        // the computer and the roof (stage 5b-3, vendetta_cage_cpu.cpp)
+        float cpuClimb = 0.02f;      // "computer: a climb's chance a second": standing on the strip outside, by itself
+        float cpuClimbMore = 0.01f;  // "computer: more chance a minute of the fight"
+        float cpuClimbMost = 0.06f;  // "computer: a climb's chance a second, most"
+        float cpuClimbHurt = 0.3f;   // "computer: a climb's chance a second, every opponent down and hurt"
+        float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
+        float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
+        float cpuAlone = 10.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
     };
 
     // This match is Hell in a Cell (the rule word's kRuleCell, vendetta_cage.h)
@@ -70,6 +78,13 @@ namespace vendetta_cell
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that
     // edge's outward normal and the hips' place (the climb down starts there)
     bool roofEdge(uint8_t *rdram, uint32_t fighter, float reach, float &nx, float &nz, float &x, float &z, CageSide &side);
+    // For the computer (stage 5b-3): the place on the strip outside to climb from that is nearest (x, z) (in front of a
+    // wall piece, not by the door; (nx, nz) the piece's outward normal); the place on the roof by its edge nearest
+    // (x, z), clear of its corners, within the climb down's reach ((nx, nz) the edge's outward normal)
+    bool climbPlace(float x, float z, float &gx, float &gz, float &nx, float &nz);
+    bool roofEdgePlace(float x, float z, float &gx, float &gz, float &nx, float &nz);
+    // The door's middle on the strip outside, in front of it (false: no door)
+    bool doorOutside(float &x, float &z);
     // The cell in the way of a walk from one fighter to the other: on two sides, its wall between them (not the broken
     // doorway); both outside, a straight walk would catch it (its corner, with the body's width)
     bool wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b);

@@ -43,7 +43,7 @@
 // walls built, the lists given them, each fighter's side as it changes, everything kept apart. A fighter's hips found
 // past the cell's line is always a line ("found past the cell's line"): nothing should be. VENDETTA_CELLTEST_PLACE=
 // <player>:<x>,<z>,<facing>[,<height>][;...] (tests): once a match, when the fight starts, those players put on the
-// floor there (in any match, a cell or not; the height for tests of the roof).
+// floor there (in any match, a cell or not; the height for tests of the roof; 10.5, the mat's, in the ring).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
@@ -97,6 +97,16 @@ namespace vendetta_cell_walls
     constexpr uint32_t kReceivers = 0x1288C8u;  // FUN_001288c8(f, kind, out[4]): who a strike / a grab may reach
     constexpr uint32_t kReach = 0x101D28u;      // FUN_00101d28(f, o, $f12 reach): o within reach of f
     constexpr uint32_t kGrabPair = 0x11DB38u;   // FUN_0011db38(grabber, grabbed): the pair the grab makes, 0 none
+    // the pinned's state routine FUN_001193e8 (83 / 106) on the roof (config/patches.toml): jals in place of three loads
+    constexpr uint32_t kHookPinStart = 0x1DF7A8u; // 0x1194A8, lhu $v0, 0x5AC($s0): step 0's in the ring (the kick-out time)
+    constexpr uint32_t kHookPinBar = 0x1DF7ACu;   // 0x119570, lhu $v0, 4($v1) (the rule word): step 1's tapping bar
+    constexpr uint32_t kHookPinRopes = 0x1DF7B0u; // 0x1197A0, lhu $v0, 0x5AC($s0): step 1's in the ring (the rope break)
+    constexpr uint32_t kHookPinWalk = 0x1DF7B8u;  // 0x13D74C in FUN_0013d718 (the walk to a pin), and $v0, $v0, $v1: the
+                                                  // pinner's and the downed one's ring bits ($v0 already & 4)
+    constexpr uint32_t kHookCpuPinTry = 0x1DF7BCu; // 0x10FE64 in FUN_0010fe20 (the computer's pin try), lhu $v0,
+                                                   // 0x5AC($s0): its own floor bit (on the floor: no pin)
+    constexpr uint32_t kHookPinFloor = 0x1DF7B4u; // 0x119600, lhu $v0, 0x5AC($s0): step 1's on the floor (the counter runs
+                                                  // down by itself: out of a pin on the floor)
     constexpr uint32_t kHookBodyPush = 0x1DF7A0u; // jal from 0x13B3D8 (FUN_0013b268's loop), in place of lhu $v0, 0x5B2($s0)
     PS2Runtime::RecompiledFunction g_receivers = nullptr, g_reach = nullptr, g_grabPair = nullptr;
     bool g_wasFighting = false;
@@ -408,7 +418,7 @@ namespace vendetta_cell_walls
     }
 
     // VENDETTA_CELLTEST_PLACE (tests): a player put on the floor at the fight's start, standing, as the cage's door leaves
-    // a fighter on the floor (the place, the height 0, the place flags the floor's)
+    // a fighter on the floor (the place, the height 0, the place flags the floor's); at the height 10.5 in the ring
     bool g_placed[4] = {};
     // VENDETTA_CELLTEST_ROOF=1 (tests of the roof): a fighter put at the cell's top's height (the fifth number) is put on
     // the roof, standing
@@ -517,12 +527,15 @@ namespace vendetta_cell_walls
                        z - readFloat(rdram, fighter + kZ));
                 writeFloat(rdram, fighter + kFacing, facing);
                 writeFloat(rdram, fighter + kClipFacing, facing);
+                // the mat's height (10.5): in the ring; anything else: on the floor (at a height: the roof's tests)
+                const bool ring = std::fabs(y - 10.5f) < 0.01f;
                 Ps2FastWrite16(rdram, fighter + kPlace, static_cast<uint16_t>(
-                                                            (Ps2FastRead16(rdram, fighter + kPlace) & ~(kInRing | kOnApron)) | kOnFloor));
+                                                            (Ps2FastRead16(rdram, fighter + kPlace) & ~(kInRing | kOnApron | kOnFloor)) |
+                                                            (ring ? kInRing : kOnFloor)));
                 g_side[player] = -1;
-                if (roofTest() && y > 0.0f)
+                if (roofTest() && y > 20.0f)
                     g_onRoof[player] = true;
-                std::cerr << "[cell] test: player " << player << " put on the floor at (" << x << ", " << z << ")"
+                std::cerr << "[cell] test: player " << player << (ring ? " put in the ring at (" : " put on the floor at (") << x << ", " << z << ")"
                           << (y != 0.0f ? " at a height " + std::to_string(y) : std::string()) << std::endl;
             }
         }
@@ -1007,6 +1020,78 @@ namespace vendetta_cell_walls
 
     // 0x13B3D8, the body push's loop: $s1 the fighter pushed, $s0 another; the delay slot (andi $v0, $v0, 0x80) ran
     // first: $v0 = the other's +0x5B2 & 0x80 (set: left out), and set for one across the wall
+    // pins in a Hell in a Cell match count anywhere (the user, 2026-11-23: "I think pins should count anywhere. but if
+    // rope break is on then if they are in the ring and near the rope like default it stops, same as subsmissions"): the
+    // ring, the cell's floor, the strip outside, the roof. The pinned's routine asks the place flag's ring bit at the
+    // pin's start (no ring: a kick-out time of 0, out at once), the rule word's pinfall bit with the ring bit each
+    // picture for the tapping bar, the floor's bit (the counter running down by itself, out of the pin) and the ring bit
+    // for the rope break; the walk to a pin both fighters' ring bits; the computer's pin try its own floor bit. Each is
+    // answered as in the ring, but the rope break: the game's own, only in the ring with the rule on (a submission's is
+    // the same already: its win needs no ring under the rule word's 8, which the cell's has, its rope break the ring)
+    bool cellFighter(uint32_t f)
+    {
+        return g_on && f >= kFighters && (f - kFighters) / kFighterSize < 4u && (f - kFighters) % kFighterSize == 0u;
+    }
+    bool pinnedOnRoof(uint8_t *rdram, uint32_t f)
+    {
+        return cellFighter(f) && g_onRoof[(f - kFighters) / kFighterSize];
+    }
+    void pinStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t f = getRegU32(ctx, 16);
+        answer(ctx, cellFighter(f) ? kInRing : (Ps2FastRead16(rdram, f + kPlace) & kInRing));
+    }
+    void pinBar(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t f = getRegU32(ctx, 16);
+        const uint32_t pinfall = Ps2FastRead16(rdram, getRegU32(ctx, 3) + 4u) & 4u;
+        if (pinfall && cellFighter(f) && !(Ps2FastRead16(rdram, f + kPlace) & kInRing))
+        {
+            // off the ring: the bar shown as in it; the game's own test after this answer then skipped
+            Ps2FastWrite8(rdram, f + kBarBits, static_cast<uint8_t>(Ps2FastRead8(rdram, f + kBarBits) | kBar));
+            answer(ctx, 0u);
+            return;
+        }
+        answer(ctx, pinfall);
+    }
+    void pinRopes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        // the game's own: a rope break only for one in the ring (on the roof the place has the floor's bit, never the ring's)
+        const uint32_t f = getRegU32(ctx, 16);
+        answer(ctx, pinnedOnRoof(rdram, f) ? 0u : (Ps2FastRead16(rdram, f + kPlace) & kInRing));
+    }
+    void pinWalk(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        // (the reach test after it keeps the two on one level and one side of the cell's wall: apartNow)
+        const uint32_t self = getRegU32(ctx, 16), other = getRegU32(ctx, 17);
+        uint32_t mine = getRegU32(ctx, 2), theirs = getRegU32(ctx, 3);
+        if (cellFighter(self) && cellFighter(other))
+        {
+            mine |= kInRing;
+            theirs |= kInRing;
+        }
+        answer(ctx, mine & theirs);
+    }
+    void cpuPinTry(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t f = getRegU32(ctx, 16);
+        const bool cell = cellFighter(f), off = (Ps2FastRead16(rdram, f + kPlace) & kOnFloor) != 0u;
+        if (cell && off && g_log)
+        {
+            static uint32_t tries[4] = {};
+            const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+            if (tries[player]++ % 30u == 0u)
+                std::cerr << "[cell] the computer's pin try off the ring: player " << player << (pinnedOnRoof(rdram, f) ? " (on the roof)" : "")
+                          << " (" << tries[player] << " so far), let past the floor's test" << std::endl;
+        }
+        answer(ctx, cell ? 0u : (Ps2FastRead16(rdram, f + kPlace) & kOnFloor));
+    }
+    void pinFloor(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
+    {
+        const uint32_t f = getRegU32(ctx, 16);
+        answer(ctx, cellFighter(f) ? 0u : (Ps2FastRead16(rdram, f + kPlace) & kOnFloor));
+    }
+
     void bodyPush(uint8_t *rdram, R5900Context *ctx, PS2Runtime *)
     {
         const uint32_t self = getRegU32(ctx, 17), other = getRegU32(ctx, 16);
@@ -1052,7 +1137,16 @@ namespace vendetta_cell_walls
                                {"the cell's height", &g_numbers.height, 20.0f, 200.0f},
                                {"six sides, the side corners from the middle", &g_numbers.sixCorner, 42.0f, 76.0f},
                                {"the door's taps", &g_numbers.doorTaps, 1.0f, 1000.0f},
-                               {"breaking the door, momentum", &g_numbers.doorMomentum, 0.0f, 100.0f}};
+                               {"breaking the door, momentum", &g_numbers.doorMomentum, 0.0f, 100.0f},
+                               {"computer: a climb's chance a second", &g_numbers.cpuClimb, 0.0f, 1.0f},
+                               {"computer: more chance a minute of the fight", &g_numbers.cpuClimbMore, 0.0f, 1.0f},
+                               {"computer: a climb's chance a second, most", &g_numbers.cpuClimbMost, 0.0f, 1.0f},
+                               {"computer: a climb's chance a second, every opponent down and hurt", &g_numbers.cpuClimbHurt,
+                                0.0f, 1.0f},
+                               {"computer: seconds before following its opponent up", &g_numbers.cpuFollow, 0.0f, 60.0f},
+                               {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
+                                0.0f, 60.0f},
+                               {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f}};
         if (const vendetta_mods::Json *numbers = root.find("numbers"); numbers && numbers->isObject())
             for (const auto &[key, value] : numbers->members)
             {
@@ -1493,6 +1587,69 @@ bool vendetta_cell::roofEdge(uint8_t *rdram, uint32_t fighter, float reach, floa
     return found;
 }
 
+bool vendetta_cell::climbPlace(float x, float z, float &gx, float &gz, float &nx, float &nz)
+{
+    using namespace vendetta_cell_walls;
+    constexpr float kOut = 5.5f, kFromEnds = 5.0f; // out from the wall (the body's box holds a walker at 4.5), in from its ends
+    float best = 1e30f;
+    for (const Piece &pc : g_pieces)
+    {
+        if (pc.door)
+            continue;
+        const float tx = pc.nz, tz = -pc.nx, dist = pc.ax * pc.nx + pc.az * pc.nz;
+        const float a0 = pc.ax * tx + pc.az * tz, a1 = pc.bx * tx + pc.bz * tz;
+        const float lo = std::min(a0, a1) + kFromEnds, hi = std::max(a0, a1) - kFromEnds;
+        if (lo > hi)
+            continue;
+        const float u = std::clamp(x * tx + z * tz, lo, hi);
+        // tried at the nearest place along, then further along each way until clear of the door
+        for (float off : {0.0f, 6.0f, -6.0f, 12.0f, -12.0f, 18.0f, -18.0f})
+        {
+            const float a = std::clamp(u + off, lo, hi);
+            const float px = pc.nx * (dist + kOut) + tx * a, pz = pc.nz * (dist + kOut) + tz * a;
+            if (float top = 0.0f; overDoor(px - pc.nx * kOut, pz - pc.nz * kOut, top))
+                continue;
+            const float d = (px - x) * (px - x) + (pz - z) * (pz - z);
+            if (d < best)
+                best = d, gx = px, gz = pz, nx = pc.nx, nz = pc.nz;
+            break;
+        }
+    }
+    return best < 1e30f;
+}
+
+bool vendetta_cell::doorOutside(float &x, float &z)
+{
+    using namespace vendetta_cell_walls;
+    if (g_door < 0)
+        return false;
+    const Piece &d = g_pieces[static_cast<size_t>(g_door)];
+    x = (d.ax + d.bx) * 0.5f + d.nx * kDoorOut;
+    z = (d.az + d.bz) * 0.5f + d.nz * kDoorOut;
+    return true;
+}
+
+bool vendetta_cell::roofEdgePlace(float x, float z, float &gx, float &gz, float &nx, float &nz)
+{
+    using namespace vendetta_cell_walls;
+    constexpr float kIn = 4.0f; // in from the edge (the climb down reaches 8)
+    float best = 1e30f;
+    for (size_t i = 0, n = g_outline.size(); i < n; ++i)
+    {
+        const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+        const float dx = q.first - p.first, dz = q.second - p.second, len = std::sqrt(dx * dx + dz * dz);
+        if (len < 1.0f)
+            continue;
+        const float ox = dz / len, oz = -dx / len;
+        const float t = std::clamp(((x - p.first) * dx + (z - p.second) * dz) / (len * len), 0.2f, 0.8f);
+        const float ex = p.first + dx * t, ez = p.second + dz * t;
+        const float d = (ex - x) * (ex - x) + (ez - z) * (ez - z);
+        if (d < best)
+            best = d, gx = ex - ox * kIn, gz = ez - oz * kIn, nx = ox, nz = oz;
+    }
+    return best < 1e30f;
+}
+
 bool vendetta_cell::overDoor(float x, float z, float &top)
 {
     using namespace vendetta_cell_walls;
@@ -1518,6 +1675,12 @@ void installVendettaCell(PS2Runtime &runtime)
     g_runtime = &runtime;
     // the patched jal (config/patches.toml) has only this answer: always registered; the door's state routine too
     runtime.registerFunction(kHookBodyPush, bodyPush);
+    runtime.registerFunction(kHookPinStart, pinStart);
+    runtime.registerFunction(kHookPinBar, pinBar);
+    runtime.registerFunction(kHookPinRopes, pinRopes);
+    runtime.registerFunction(kHookPinFloor, pinFloor);
+    runtime.registerFunction(kHookPinWalk, pinWalk);
+    runtime.registerFunction(kHookCpuPinTry, cpuPinTry);
     runtime.registerFunction(kHookDoorState, doorState);
     // each wraps whatever is there now (the cage's grab pairing and state 2's cross checks, installed before this)
     struct Wrap

@@ -63,7 +63,8 @@
 // bars (no ESCAPE), no dive, no truss; on the cell's top nobody can shake the climber. A shaker stands on the floor
 // outside at the same wall (cross with the stick into it). Letting go stands on the floor, a fall lies there (the floor's
 // place flags). State 102 is the cell's (the door's shake): its routine hands a climber or a climb's shaker here
-// (vendetta_cage::cellClimbState). The computer doesn't climb the cell.
+// (vendetta_cage::cellClimbState). A computer climbs the cell, up from the strip or down off the roof, only when its own
+// plan says so (vendetta_cage::cellCpuMayClimb, vendetta_cage_cpu.cpp); off the roof it holds down.
 // VENDETTA_CAGECLIMBLOG=1: each phase change with the anchor and the hips (=2: also a line a picture, detail()).
 // VENDETTA_CAGECLIMB_MOMENTUM=1 (tests): the climber's momentum kept full. VENDETTA_CAGETEST_TARGET=1 (tests): at a
 // team member's escape the other team is pointed at it (it must be switched away from at once).
@@ -471,6 +472,7 @@ namespace vendetta_cage_climb
         int roofStep = 0;    // a cell's top: 1 standing up (326A), 2 crouching down to climb off (326B), 3 then down
         int roofPictures = 0;
         float roofFromX = 0, roofFromZ = 0; // crouching down: where it stood (the anchor eased from there to the crouch's)
+        bool fromRoof = false; // this climb started on the roof (on its way down)
     };
     Climb g_climbs[4];
     // a cell's climber that stood up on the roof: its climb as it was crouched there, to crouch and climb down again
@@ -1301,10 +1303,12 @@ namespace vendetta_cage_climb
             // a computer on the cage: up, after a picture with the stick let go; on the truss, after a rest by its
             // skill, triangle over (ESCAPE on) or cross the dive, and if neither starts, a tap of down back off
             held = c.pictures < 2 && c.phase == CAGE_PHASE_ONTO ? 0u : kUp;
+            if (cl.fromRoof)
+                held = kDown; // off the cell's roof: down, letting go at the rope hold
             pressed = 0u;
             // an opponent climbing higher on another side, while this one is still below the top hold: once, at
             // random, race on or come down (down a hold at a time, letting go at the rope hold) and go and shake
-            if (cl.cpuChoice == 0 && (c.phase == CAGE_PHASE_HANG || c.phase == CAGE_PHASE_STEP))
+            if (cl.cpuChoice == 0 && !cl.fromRoof && (c.phase == CAGE_PHASE_HANG || c.phase == CAGE_PHASE_STEP))
                 for (uint32_t j = 0; j < 4u && cl.cpuChoice == 0; ++j)
                 {
                     const uint32_t other = kFighters + kFighterBytes * j;
@@ -1819,7 +1823,8 @@ namespace vendetta_cage_climb
             return true;
         }
         if (!g_cell || index < 0 || vendetta_animations_cageClip(CAGE_CLIP_ONTO) == 0u ||
-            !(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || (Ps2FastRead8(rdram, fighter + kSide) & kComputer))
+            !(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) ||
+            ((Ps2FastRead8(rdram, fighter + kSide) & kComputer) && !vendetta_cage::cellCpuMayClimb(rdram, fighter)))
             return false;
         CageSide side{};
         if (!vendetta_cell::climbSide(rdram, fighter, side))
@@ -1955,7 +1960,8 @@ namespace vendetta_cage_climb
     bool tryRoofClimbDown(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
     {
         if (!(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || !g_hasRoofClimber[index] ||
-            vendetta_animations_cageClip(kCrouchDown) == 0u || (Ps2FastRead8(rdram, fighter + kSide) & kComputer))
+            vendetta_animations_cageClip(kCrouchDown) == 0u ||
+            ((Ps2FastRead8(rdram, fighter + kSide) & kComputer) && !vendetta_cage::cellCpuMayClimb(rdram, fighter)))
             return false;
         float nx = 0.0f, nz = 0.0f, x = 0.0f, z = 0.0f;
         CageSide side{};
@@ -1976,6 +1982,9 @@ namespace vendetta_cage_climb
         // the stick held out through the edge does nothing until let go (as getting on from the floor): out through the
         // back edge is up, which on the wall climbed straight back up
         cl.toRope = vendetta_camera::padDirections(rdram, fighter);
+        cl.fromRoof = true;
+        if (Ps2FastRead8(rdram, fighter + kSide) & kComputer)
+            cl.toRope = 0u; // a computer holds down from the start (its stick out through the edge is not held on)
         vendetta_cell::setOnRoof(rdram, fighter, false);
         if (logOn())
             std::cerr << "[cell] climb: player " << index << " climbs off the roof at the edge facing (" << nx << ", " << nz
@@ -2321,6 +2330,13 @@ bool vendetta_cage::cellClimber(uint8_t *rdram, uint32_t fighter, float &x, floa
     nx = -c.nx, nz = -c.nz; // the climber faces the middle from outside
     canShake = cage_rules_can_be_shaken(&c) != 0;
     return true;
+}
+
+bool vendetta_cage::cellClimbingDown(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cage_climb;
+    const int index = indexOf(fighter);
+    return g_cell && index >= 0 && vendetta_cage::climbing(rdram, fighter) && g_climbs[index].fromRoof;
 }
 
 bool vendetta_cage::climbing(uint8_t *rdram, uint32_t fighter)
