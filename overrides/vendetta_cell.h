@@ -51,8 +51,27 @@ namespace vendetta_cell
     // cell.json's "climb" (the same names as cage.json's "numbers") over them
     CageNumbers climbNumbers();
     // A climb from the floor outside the cell: the fighter on the floor outside, its hips within reach of one of the
-    // wall's pieces (not the door's), the stick into it: that piece as a wall to climb
+    // wall's pieces (not the door's), the stick into it: that piece's side as a wall to climb (the door's side whole,
+    // over the door too: overDoor)
     bool climbSide(uint8_t *rdram, uint32_t fighter, CageSide &side);
+    // A place (x, z) on the cell's wall between the door's posts, or within half a body of them: true, with the door
+    // frame's top (a climber there keeps its feet above it: no step down into the doorway, no letting go; no climb
+    // starts there)
+    bool overDoor(float x, float z, float &top);
+    // The computer round the cell (stage 5, vendetta_cage_cpu.cpp). A fighter's side while the fight runs: 0 inside, 1
+    // outside, -1 not known (not a cell match, the fight not running)
+    int fighterSide(uint8_t *rdram, uint32_t fighter);
+    // The cell in the way of a walk from one fighter to the other: on two sides, its wall between them (not the broken
+    // doorway); both outside, a straight walk would catch it (its corner, with the body's width)
+    bool wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b);
+    // What a computer on the floor does next to reach a place (goalX, goalZ) on a side of the cell (goalSide): walk to
+    // (toX, toZ) (straight when nothing is in the way, else round the cell's corners on the inside floor or the strip
+    // outside, by the door to the other side); break the door (the stick and cross toward (toX, toZ)); or wait (no way:
+    // the door shut from outside, no door). `turn` and `leg` are the caller's, kept between pictures (0 at the start):
+    // which way round it is going, and which part of the way
+    enum class CpuWay { Walk, BreakDoor, Wait };
+    CpuWay cpuWay(uint8_t *rdram, uint32_t fighter, float goalX, float goalZ, int goalSide, int &turn, int &leg, float &toX,
+                  float &toZ);
     // The match's start, after the cage's (vendetta_cage_climb.cpp sets state 102's routine for a cage match): in a cell
     // match state 102 is the door's shake
     void stateTableForMatch(uint8_t *rdram);

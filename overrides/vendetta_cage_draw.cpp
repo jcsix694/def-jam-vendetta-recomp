@@ -212,6 +212,7 @@ namespace vendetta_cage_draw
         std::vector<uint32_t> widths, heights;
         bool hasDoor = false;      // the file marks a door: its leaf's pieces, and on the floor plan the hinges' line
         float hinge[2] = {}, latch[2] = {}; // (x, z) and the leaf's other end when shut
+        float doorTop = 0.0f;               // the leaf's highest point (a cell's doorway: the frame's top over it)
     };
     Model g_models[2];     // 0 the square, 1 six sides
     Model g_cellModels[2]; // a cell's: the same
@@ -315,7 +316,12 @@ namespace vendetta_cage_draw
             m.hasDoor = static_cast<bool>(in) && count > 0u;
             if (m.hasDoor)
                 for (size_t k = 0; k < m.pieces.size(); ++k)
+                {
                     m.pieces[k].door = leaf[pieceOf[k]] != 0;
+                    if (m.pieces[k].door)
+                        for (int i = 0; i < m.pieces[k].n; ++i)
+                            m.doorTop = std::max(m.doorTop, m.pieces[k].p[i].y);
+                }
         }
         if (version >= 3u && in)
         {
@@ -963,6 +969,13 @@ bool vendetta_cage::cellDoor(float &hingeX, float &hingeZ, float &latchX, float 
         return false;
     hingeX = m.hinge[0], hingeZ = m.hinge[1], latchX = m.latch[0], latchZ = m.latch[1];
     return true;
+}
+
+float vendetta_cage::cellDoorTop()
+{
+    using namespace vendetta_cage_draw;
+    const Model &m = g_cellModels[vendetta_ring::activeSides() == 6 ? 1 : 0];
+    return m.ok && m.hasDoor ? m.doorTop : 0.0f;
 }
 
 void vendetta_cage::cellDoorBroken(bool broken)

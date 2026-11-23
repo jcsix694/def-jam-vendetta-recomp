@@ -157,6 +157,9 @@ namespace vendetta_cage
     // (vendetta_cage_climb.cpp) a fighter on the cage that can be shaken now: the side it is on (its outward normal)
     // and its place along it
     bool climberToShake(uint8_t *rdram, uint32_t fighter, float &nx, float &nz, float &along);
+    // (vendetta_cage_climb.cpp) a fighter on the cell's wall in a cell match: its hips (x, z), the wall's outward normal,
+    // and whether it can be shaken now (not getting on, not on the cell's top)
+    bool cellClimber(uint8_t *rdram, uint32_t fighter, float &x, float &z, float &nx, float &nz, bool &canShake);
     // (vendetta_cage_climb.cpp) a computer that came down off the cage to shake a higher climber: true once, when it is
     // off the cage
     bool cpuDroppedToShake(uint8_t *rdram, uint32_t fighter);
@@ -168,6 +171,7 @@ namespace vendetta_cage
     // false when the model has none. cellDoorBroken: its broken door drawn instead of the leaf (the .vcage's version 4).
     // doorRattle: the leaf kicked that far open (0 to 1 of the quarter turn) and swinging back shut over so many pictures
     bool cellDoor(float &hingeX, float &hingeZ, float &latchX, float &latchZ);
+    float cellDoorTop(); // the leaf's highest point (0: no door)
     void cellDoorBroken(bool broken);
     void doorRattle(float amount, float pictures);
     // (vendetta_cage_climb.cpp) one of the cage's clips posed on this fighter's own skeleton: the hips' farthest place

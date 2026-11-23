@@ -39,7 +39,7 @@
 // piece: the doorway is none), a fighter's side changes when its hips cross the line in the doorway, the carried body is
 // held off the wall's pieces only, and a body in the doorway is moved toward its middle (kFunnel from each post, at most
 // kFunnelStep a picture) so the faces beside the doorway don't catch its box.
-// VENDETTA_CELLLOG=1: the cell's
+// VENDETTA_CELLLOG=1 (=2: also a [celltrace] line for every fighter every picture while the fight runs): the cell's
 // walls built, the lists given them, each fighter's side as it changes, everything kept apart. A fighter's hips found
 // past the cell's line is always a line ("found past the cell's line"): nothing should be. VENDETTA_CELLTEST_PLACE=
 // <player>:<x>,<z>,<facing>[;...] (tests): once a match, when the fight starts, those players put on the floor there
@@ -53,6 +53,7 @@
 #include "vendetta_ring.h"
 #include "vendetta_store.h"
 #include "vendetta_wallkeep.h"
+#include "vendetta_walls.h"
 
 #include <algorithm>
 #include <bit>
@@ -109,12 +110,19 @@ namespace vendetta_cell_walls
     };
     std::vector<Piece> g_pieces;
     int g_door = -1; // the door's piece, -1 none
+    // the cell as one shape, for a body kept outside it (vendetta_wallkeep: a corner judged as a whole, so a hand inside
+    // the cell by a corner goes out through the nearer side): the outline's corners with the door's two posts on its side;
+    // the door's side the one from corner g_shapeDoor (the doorway once broken), -1 none
+    std::vector<std::pair<float, float>> g_shape;
+    int g_shapeDoor = -1;
     float g_doorAlongX = 1.0f, g_doorAlongZ = 0.0f, g_doorWidth = 0.0f; // from the door's first post
     bool g_doorBroken = false;
     float g_doorDamage = 0.0f; // 0 to 1: the share of the door's taps done (kept through a hit)
     constexpr float kBand = 20.0f;      // a carried body is held off a piece only within this of it (else another side's)
     constexpr float kFunnel = 4.6f;     // a body in the doorway kept this far from each post (the walls' box is 4.5)
     constexpr float kFunnelStep = 0.5f; // at most this much a picture
+    constexpr float kDoorBodyRoom = 3.0f; // a climber within this of the door's posts counts as over the door (its body
+                                          // would hang over the doorway), and no climb starts there
     // the door's shake: state 102 in a cell match (the table's entry pointed at doorState), the cage's shake clips
     constexpr uint32_t kStateTable = 0x27A400u, kShakeState = 102u, kStanding = 2u;
     constexpr uint32_t kHookDoorState = 0x1DF7A4u; // the door's shake's state routine (no recompiled function covers it)
@@ -142,7 +150,7 @@ namespace vendetta_cell_walls
     PS2Runtime::RecompiledFunction g_edgeCross = nullptr, g_grabCheck = nullptr;
     PS2Runtime *g_runtime = nullptr;
 
-    bool g_ok = false, g_log = false;
+    bool g_ok = false, g_log = false, g_trace = false; // g_trace: VENDETTA_CELLLOG=2, every fighter every picture
     Numbers g_numbers;
     vendetta_mods::Json g_climb; // cell.json's "climb": the climb's numbers over the cage's
     bool g_newMatch = true, g_on = false;
@@ -253,6 +261,26 @@ namespace vendetta_cell_walls
             const float dx = door.bx - door.ax, dz = door.bz - door.az;
             g_doorWidth = std::sqrt(dx * dx + dz * dz);
             g_doorAlongX = dx / g_doorWidth, g_doorAlongZ = dz / g_doorWidth;
+        }
+        // the shape: the outline's corners, the door's posts between the two of its side (in the pieces' order)
+        g_shape.clear();
+        g_shapeDoor = -1;
+        for (size_t i = 0; i < n; ++i)
+        {
+            g_shape.push_back(g_outline[i]);
+            if (doorFound && g_shapeDoor < 0)
+            {
+                const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+                const float dx = q.first - p.first, dz = q.second - p.second, len2 = dx * dx + dz * dz;
+                const float t = ((door.ax - p.first) * dx + (door.az - p.second) * dz) / len2;
+                const float ox = door.ax - (p.first + dx * t), oz = door.az - (p.second + dz * t);
+                if (t > 0.0f && t < 1.0f && ox * ox + oz * oz < 1e-4f)
+                {
+                    g_shape.push_back({door.ax, door.az});
+                    g_shapeDoor = static_cast<int>(g_shape.size()) - 1;
+                    g_shape.push_back({door.bx, door.bz});
+                }
+            }
         }
         // the records: the inner faces (facing the middle) in the pieces' order, then the outer; the door's last of each
         const uint32_t m = static_cast<uint32_t>(g_pieces.size());
@@ -484,6 +512,23 @@ namespace vendetta_cell_walls
                           << static_cast<int>(g_doorDamage * 100.0f + 0.5f) << "%" << std::endl;
                 shake = DoorShake();
             }
+            if (g_trace)
+            {
+                static uint32_t picture = 0u;
+                if (i == 0)
+                    ++picture;
+                const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
+                std::cerr << "[celltrace] " << picture << " p" << player << " side " << side << " state "
+                          << Ps2FastRead32(rdram, f + kState) << "." << Ps2FastRead32(rdram, f + 0x44u) << " clip 0x"
+                          << std::hex << Ps2FastRead32(rdram, f + 0xFCu) << std::dec << " frame "
+                          << readFloat(rdram, f + 0x110u) << " hips " << x << " " << z << " anchor " << ax << " " << az
+                          << " out " << outsideBy(x, z) << " edge " << (Ps2FastRead32(rdram, f + 0x764u) != 0u)
+                          << " walls 0x" << std::hex << Ps2FastRead32(rdram, f + 0x79Cu) << " 0x"
+                          << Ps2FastRead32(rdram, f + 0x7A0u) << " stick 0x" << Ps2FastRead32(rdram, f + kHeld)
+                          << " run 0x" << Ps2FastRead16(rdram, f + 0x5B6u) << std::dec << " facing "
+                          << readFloat(rdram, f + kFacing) << " clipfacing " << readFloat(rdram, f + kClipFacing)
+                          << std::endl;
+            }
             if (shake.on || side < 0 || Ps2FastRead32(rdram, f + kState) == kShakeState)
                 continue; // the door's shaker, a climber and the climb's shaker are placed by their own state
             const float by = outsideBy(x, z);
@@ -514,10 +559,27 @@ namespace vendetta_cell_walls
                 }
             }
             vendetta_wallkeep::Fighter kept{f, {}};
-            const float sign = side ? 1.0f : -1.0f; // the kept side along each piece's outward normal
-            for (const Piece &pc : g_pieces)
-                if (!(pc.door && g_doorBroken))
-                    kept.walls.push_back({pc.ax, pc.az, pc.bx, pc.bz, sign * pc.nx, sign * pc.nz, g_numbers.height, kKeep});
+            if (side == 0)
+            {
+                // inside: each piece facing in (a corner from inside: both its sides hold a place)
+                for (const Piece &pc : g_pieces)
+                    if (!(pc.door && g_doorBroken))
+                        kept.walls.push_back({pc.ax, pc.az, pc.bx, pc.bz, -pc.nx, -pc.nz, g_numbers.height, kKeep});
+            }
+            else
+            {
+                // outside: the cell as a whole (one-sided pieces would send a hand inside the cell by a corner out through
+                // the side round the corner, a runner along the cell shoved along it every picture), the doorway open once
+                // the door is broken; and the barricade (the game's outside wall; an arena's own outside walls are given by
+                // vendetta_walls.cpp), on a strip of about 15 a move would otherwise carry a body through it; the limbs of a
+                // walker or a runner let over it (the game's push holds them there, a hand over it as in any match)
+                kept.solids.push_back({g_shape, false, g_numbers.height, kKeep, g_doorBroken ? g_shapeDoor : -1});
+                if (!vendetta_walls::moved())
+                {
+                    const float w = vendetta_walls::kGameWall;
+                    kept.solids.push_back({{{w, -w}, {w, w}, {-w, w}, {-w, -w}}, true, 1e9f, kKeep, -1, true});
+                }
+            }
             out.push_back(std::move(kept));
         }
     }
@@ -999,10 +1061,253 @@ bool vendetta_cell::climbSide(uint8_t *rdram, uint32_t fighter, CageSide &side)
         if (v <= 0.0f || v > 10.0f || u < std::min(a0, a1) - 1.0f || u > std::max(a0, a1) + 1.0f ||
             !(held & stickInto(pc.nx, pc.nz)) || v >= best)
             continue;
+        if (float top = 0.0f; vendetta_cell::overDoor(x, z, top))
+            continue; // beside the doorway: the frame is climbed onto from further along
         best = v;
         side = CageSide{pc.nx, pc.nz, pc.ax * pc.nx + pc.az * pc.nz, a0, a1};
+        // the door's side as one wall: from its first piece's far end to the other's (climbed round the door's frame,
+        // vendetta_cage_climb.cpp keeping the feet above it over the door)
+        if (g_door >= 0)
+        {
+            const Piece &d = g_pieces[static_cast<size_t>(g_door)];
+            if (pc.nx * d.nx + pc.nz * d.nz > 0.999f && std::fabs((pc.ax - d.ax) * d.nx + (pc.az - d.az) * d.nz) < 0.01f)
+                for (const Piece &other : g_pieces)
+                    if (other.nx * d.nx + other.nz * d.nz > 0.999f &&
+                        std::fabs((other.ax - d.ax) * d.nx + (other.az - d.az) * d.nz) < 0.01f)
+                    {
+                        const float b0 = other.ax * tx + other.az * tz, b1 = other.bx * tx + other.bz * tz;
+                        const bool up = side.alongTo >= side.alongFrom;
+                        const float lo = std::min({side.alongFrom, side.alongTo, b0, b1});
+                        const float hi = std::max({side.alongFrom, side.alongTo, b0, b1});
+                        side.alongFrom = up ? lo : hi;
+                        side.alongTo = up ? hi : lo;
+                    }
+        }
     }
     return best < 1e9f;
+}
+
+namespace vendetta_cell_walls
+{
+    // ---- the computer's way round the cell (stage 5): the game's computer walks straight at its opponent (no path
+    // finding), so with the cell between them it would press into the mesh. A way of corners round each side of it
+    constexpr float kWayInside = 9.0f;  // the way on the inside floor: this far in from the cell's sides
+    constexpr float kWayOutside = 7.5f; // on the strip outside: this far out (the strip's middle on the square)
+    constexpr float kWayMost = 72.0f;   // its corners never nearer the barricade (77) than the body's box and a little
+    constexpr float kWayClear = 4.0f;   // a straight walk outside kept this far off the cell (its corners: the body's box
+                                        // is 4.5, a walker along a side is held at 4.5 from it)
+    constexpr float kRingBox = 45.5f;   // the ring's side (41) and the body's box: a straight walk inside kept off it
+    constexpr float kDoorIn = 6.0f, kDoorOut = 7.5f; // the door's places in front of it, inside and outside
+    constexpr float kReached = 3.0f;    // a corner of the way this near: on to the next
+
+    // the outline moved out by `by` (in: negative): each corner where its two sides, moved along their outward
+    // normals, meet
+    std::vector<std::pair<float, float>> movedOutline(float by)
+    {
+        const size_t n = g_outline.size();
+        std::vector<std::pair<float, float>> out(n);
+        auto side = [&](size_t i, float &nx, float &nz, float &d) {
+            const auto &a = g_outline[i], &b = g_outline[(i + 1) % n];
+            const float dx = b.first - a.first, dz = b.second - a.second, len = std::sqrt(dx * dx + dz * dz);
+            nx = dz / len, nz = -dx / len, d = a.first * nx + a.second * nz + by;
+        };
+        for (size_t k = 0; k < n; ++k)
+        {
+            float n1x, n1z, d1, n2x, n2z, d2;
+            side((k + n - 1) % n, n1x, n1z, d1);
+            side(k, n2x, n2z, d2);
+            const float det = n1x * n2z - n1z * n2x;
+            out[k] = std::fabs(det) < 1e-5f ? std::make_pair(g_outline[k].first + n2x * by, g_outline[k].second + n2z * by)
+                                            : std::make_pair((d1 * n2z - n1z * d2) / det, (n1x * d2 - d1 * n2x) / det);
+        }
+        return out;
+    }
+
+    // the ring as the inside floor's walks see it: its sides at kRingBox (the square's four, the six-sided ring's six
+    // with flat sides front and back)
+    std::vector<std::pair<float, float>> ringBox()
+    {
+        const int n = vendetta_ring::activeSides() == 6 ? 6 : 4;
+        const float half = 3.14159265f / static_cast<float>(n), r = kRingBox / std::cos(half);
+        std::vector<std::pair<float, float>> out;
+        for (int k = 0; k < n; ++k)
+        {
+            const float b = half + 2.0f * half * static_cast<float>(k);
+            out.push_back({r * std::sin(b), r * std::cos(b)});
+        }
+        return out;
+    }
+
+    bool lineHits(float ax, float az, float bx, float bz, const std::vector<std::pair<float, float>> &shape)
+    {
+        for (size_t i = 0, n = shape.size(); i < n; ++i)
+            if (crosses(ax, az, bx, bz, shape[i].first, shape[i].second, shape[(i + 1) % n].first, shape[(i + 1) % n].second))
+                return true;
+        return false;
+    }
+
+    float pointToSegment(float px, float pz, float ax, float az, float bx, float bz)
+    {
+        const float dx = bx - ax, dz = bz - az, len2 = std::max(dx * dx + dz * dz, 1e-9f);
+        const float t = std::clamp(((px - ax) * dx + (pz - az) * dz) / len2, 0.0f, 1.0f);
+        const float ex = ax + dx * t - px, ez = az + dz * t - pz;
+        return std::sqrt(ex * ex + ez * ez);
+    }
+
+    // a straight walk from a to b outside the cell passes nearer it than kWayClear (crosses it, or by a side's end)
+    bool nearCell(float ax, float az, float bx, float bz)
+    {
+        const size_t n = g_outline.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto &c = g_outline[i], &d = g_outline[(i + 1) % n];
+            if (crosses(ax, az, bx, bz, c.first, c.second, d.first, d.second) ||
+                pointToSegment(c.first, c.second, ax, az, bx, bz) < kWayClear ||
+                pointToSegment(ax, az, c.first, c.second, d.first, d.second) < kWayClear - 0.6f ||
+                pointToSegment(bx, bz, c.first, c.second, d.first, d.second) < kWayClear - 0.6f)
+                return true;
+        }
+        return false;
+    }
+
+    // a place round the outline, by its direction from the middle (the outline is convex round it, so each direction
+    // meets one side: no ties by a corner): that side i and how far along it (0 at corner i, 1 at the next), as i + that
+    float roundAt(float x, float z)
+    {
+        const size_t n = g_outline.size();
+        for (size_t i = 0; i < n; ++i)
+        {
+            const auto &a = g_outline[i], &b = g_outline[(i + 1) % n];
+            const float ex = b.first - a.first, ez = b.second - a.second;
+            const float across = ex * z - ez * x; // (b - a) x p
+            if (std::fabs(across) < 1e-6f)
+                continue;
+            const float t = -(a.first * z - a.second * x) / across; // a + t (b - a) on the line through the middle and p
+            const float hx = a.first + ex * t, hz = a.second + ez * t;
+            if (t >= 0.0f && t <= 1.0f && hx * x + hz * z > 0.0f)
+                return static_cast<float>(i) + std::min(t, 0.999f);
+        }
+        return 0.0f;
+    }
+
+    // the next place on one side of the cell (0 inside, 1 outside) from (x, z) toward (gx, gz) on that side: straight
+    // when nothing is in the way, else the next corner of the way in the turn kept (+1 round the outline's order, -1
+    // back; 0, or the other way much shorter: the shorter)
+    void wayOnSide(int side, float x, float z, float gx, float gz, int &turn, float &wx, float &wz)
+    {
+        const bool clear = side ? !nearCell(x, z, gx, gz) : !lineHits(x, z, gx, gz, ringBox());
+        if (clear)
+        {
+            wx = gx, wz = gz;
+            return;
+        }
+        auto way = movedOutline(side ? kWayOutside : -kWayInside);
+        if (side)
+            for (auto &c : way)
+                c.first = std::clamp(c.first, -kWayMost, kWayMost), c.second = std::clamp(c.second, -kWayMost, kWayMost);
+        const int n = static_cast<int>(way.size());
+        const float s = roundAt(x, z), sg = roundAt(gx, gz), nf = static_cast<float>(n);
+        const float up = std::fmod(sg - s + nf, nf), down = nf - up;
+        if (turn == 0 || (turn > 0 ? down < 0.6f * up : up < 0.6f * down))
+            turn = up <= down ? 1 : -1;
+        int k = (turn > 0 ? static_cast<int>(std::ceil(s)) : static_cast<int>(std::floor(s))) % n;
+        const float dx = way[k].first - x, dz = way[k].second - z;
+        if (dx * dx + dz * dz < kReached * kReached)
+            k = (k + turn + n) % n;
+        // by a corner, the place counted on the side round it: the corner of the way behind first
+        else if (side ? nearCell(x, z, way[k].first, way[k].second) : lineHits(x, z, way[k].first, way[k].second, ringBox()))
+            k = (k - turn + n) % n;
+        wx = way[k].first, wz = way[k].second;
+    }
+}
+
+bool vendetta_cell::wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b)
+{
+    using namespace vendetta_cell_walls;
+    if (!on(rdram) || a == 0u || b == 0u || a == b)
+        return false;
+    const int sa = sideOf(rdram, a), sb = sideOf(rdram, b);
+    if (sa != sb)
+        return apartNow(rdram, a, b); // (the broken doorway between them: straight through it)
+    if (sa != 1)
+        return false;
+    const float ax = readFloat(rdram, a + kHips), az = readFloat(rdram, a + kHips + 8u);
+    const float bx = readFloat(rdram, b + kHips), bz = readFloat(rdram, b + kHips + 8u);
+    return nearCell(ax, az, bx, bz);
+}
+
+int vendetta_cell::fighterSide(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    return on(rdram) ? sideOf(rdram, fighter) : -1;
+}
+
+vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, float goalX, float goalZ, int goalSide,
+                                            int &turn, int &leg, float &toX, float &toZ)
+{
+    using namespace vendetta_cell_walls;
+    const int mine = on(rdram) ? sideOf(rdram, fighter) : -1;
+    const float x = readFloat(rdram, fighter + kHips), z = readFloat(rdram, fighter + kHips + 8u);
+    toX = x, toZ = z;
+    if (mine < 0 || goalSide < 0 || g_outline.size() < 3)
+        return CpuWay::Wait;
+    auto setLeg = [&](int l) {
+        if (leg != l)
+            leg = l, turn = 0;
+    };
+    if (mine == goalSide)
+    {
+        setLeg(1 + mine);
+        wayOnSide(mine, x, z, goalX, goalZ, turn, toX, toZ);
+        return CpuWay::Walk;
+    }
+    if (g_door < 0)
+        return CpuWay::Wait;
+    // to the other side: by the door (its place in front of it on this side, then through)
+    const Piece &d = g_pieces[static_cast<size_t>(g_door)];
+    const float mx = 0.5f * (d.ax + d.bx), mz = 0.5f * (d.az + d.bz);
+    const float inX = mx - d.nx * kDoorIn, inZ = mz - d.nz * kDoorIn, outX = mx + d.nx * kDoorOut, outZ = mz + d.nz * kDoorOut;
+    const float hereX = mine ? outX : inX, hereZ = mine ? outZ : inZ, thereX = mine ? inX : outX, thereZ = mine ? inZ : outZ;
+    const float fx = hereX - x, fz = hereZ - z;
+    bool atDoor = fx * fx + fz * fz < 2.5f * 2.5f || (g_doorBroken && inDoorway(x, z));
+    if (mine == 0 && !g_doorBroken)
+    {
+        // in front of the shut door where its shake starts (tryDoorShake's place, a little inside it)
+        float u, v;
+        doorPlace(x, z, u, v);
+        atDoor = atDoor || (u >= 1.5f && u <= g_doorWidth - 1.5f && v >= -9.5f && v <= -0.5f);
+    }
+    if (!atDoor)
+    {
+        setLeg(3 + mine);
+        wayOnSide(mine, x, z, hereX, hereZ, turn, toX, toZ);
+        return CpuWay::Walk;
+    }
+    setLeg(5);
+    if (g_doorBroken)
+    {
+        toX = thereX, toZ = thereZ; // through the doorway
+        return CpuWay::Walk;
+    }
+    if (mine == 0)
+    {
+        toX = mx + d.nx * 10.0f, toZ = mz + d.nz * 10.0f; // the door, to be broken
+        return CpuWay::BreakDoor;
+    }
+    return CpuWay::Wait; // the door shut, seen from outside: it is broken only from inside
+}
+
+bool vendetta_cell::overDoor(float x, float z, float &top)
+{
+    using namespace vendetta_cell_walls;
+    if (g_door < 0)
+        return false;
+    float u, v;
+    doorPlace(x, z, u, v);
+    if (u < -kDoorBodyRoom || u > g_doorWidth + kDoorBodyRoom || std::fabs(v) > 10.0f)
+        return false;
+    top = vendetta_cage::cellDoorTop();
+    return top > 0.0f;
 }
 
 void installVendettaCell(PS2Runtime &runtime)
@@ -1010,6 +1315,7 @@ void installVendettaCell(PS2Runtime &runtime)
     using namespace vendetta_cell_walls;
     const char *log = std::getenv("VENDETTA_CELLLOG");
     g_log = log && *log && *log != '0';
+    g_trace = log && *log == '2';
     g_ok = vendetta_store::fixed(kOffset, kAreaSize, "the cell's walls") == kArea;
     if (!g_ok)
         std::cerr << "[cell] no room for the cell's walls: a Hell in a Cell match has none" << std::endl;

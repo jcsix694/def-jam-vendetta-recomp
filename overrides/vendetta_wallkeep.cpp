@@ -218,6 +218,7 @@ namespace vendetta_wallkeep
         float area = 0.0f;
         bool in = false;
         float nearest = 1e9f, nx = 0.0f, nz = 0.0f;
+        size_t nearestSide = n;
         for (size_t i = 0, j = n - 1; i < n; j = i++)
         {
             const auto &a = sh.corners[j], &b = sh.corners[i];
@@ -231,8 +232,11 @@ namespace vendetta_wallkeep
             {
                 const float len = std::sqrt(len2);
                 nearest = dist, nx = -ez / len, nz = ex / len; // the left of a to b
+                nearestSide = j;                               // the side from corner j to corner i
             }
         }
+        if (sh.open >= 0 && nearestSide == static_cast<size_t>(sh.open))
+            return; // by the doorway: free
         // the left of a side is inside for corners going round anticlockwise (area > 0); the kept way: in or out
         const float inward = area > 0.0f ? 1.0f : -1.0f, kept = sh.inside ? inward : -inward;
         const float d = (in == sh.inside ? 1.0f : -1.0f) * nearest;
@@ -270,6 +274,11 @@ namespace vendetta_wallkeep
             hx[i] = pts[i][3], hy[i] = pts[i][4], hz[i] = pts[i][5];
             held[i] = Ps2FastRead32(rdram, fighters[i].fighter + kEdgeRequest) != 0u;
         }
+        // what each fighter's limbs are kept off: a held body's without the shapes that let its limbs through
+        std::vector<Fighter> limbsOff(fighters);
+        for (size_t i = 0; i < n; ++i)
+            if (held[i])
+                std::erase_if(limbsOff[i].solids, [](const Solid &sh) { return sh.heldLimbsFree; });
         for (size_t i = 0; i < n; ++i)
         {
             const Fighter &f = fighters[i];
@@ -285,7 +294,7 @@ namespace vendetta_wallkeep
             int deepestPoint = -1;
             for (uint32_t k = 2; k < 20u; ++k)
             {
-                const Worst w = worstAt(f, pts[i][3 * k], pts[i][3 * k + 2], pts[i][3 * k + 1], false, 0.0f);
+                const Worst w = worstAt(limbsOff[i], pts[i][3 * k], pts[i][3 * k + 2], pts[i][3 * k + 1], false, 0.0f);
                 if (w.any && w.need > pointPast)
                     pointPast = w.need, deepestPoint = static_cast<int>(k);
             }
@@ -319,7 +328,7 @@ namespace vendetta_wallkeep
                     Worst most;
                     for (uint32_t k = 2; k < 20u; ++k)
                     {
-                        const Worst w = worstAt(f, pts[i][3 * k] + vx + lx, pts[i][3 * k + 2] + vz + lz, pts[i][3 * k + 1],
+                        const Worst w = worstAt(limbsOff[i], pts[i][3 * k] + vx + lx, pts[i][3 * k + 2] + vz + lz, pts[i][3 * k + 1],
                                                 false, touch);
                         if (w.any && w.need > most.need)
                             most = w, limbPoint = static_cast<int>(k);
@@ -369,7 +378,7 @@ namespace vendetta_wallkeep
             const float touch = held[i] ? kTouchHeld : kTouch;
             float past = 0.0f;
             for (uint32_t k = 2; k < 20u; ++k)
-                if (const Worst w = worstAt(f, pts[i][3 * k], pts[i][3 * k + 2], pts[i][3 * k + 1], false, touch); w.any)
+                if (const Worst w = worstAt(limbsOff[i], pts[i][3 * k], pts[i][3 * k + 2], pts[i][3 * k + 1], false, touch); w.any)
                     past = std::max(past, w.need);
             if (past > 0.5f)
                 ++g_window.through;
@@ -512,7 +521,7 @@ bool vendetta_wallkeep::across(const Fighter &f, float ax, float az, float bx, f
             return true;
     for (const Solid &sh : f.solids)
         for (size_t i = 0, n = sh.corners.size(); i < n; ++i)
-            if (crosses(sh.corners[i].first, sh.corners[i].second, sh.corners[(i + 1) % n].first, sh.corners[(i + 1) % n].second))
+            if (static_cast<int>(i) != sh.open && crosses(sh.corners[i].first, sh.corners[i].second, sh.corners[(i + 1) % n].first, sh.corners[(i + 1) % n].second))
                 return true;
     return false;
 }

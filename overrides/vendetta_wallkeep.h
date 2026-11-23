@@ -22,14 +22,20 @@ namespace vendetta_wallkeep
     };
 
     // A closed shape of corners (x, z) a body is kept inside of (a cage, an arena's outside walls) or outside of (a
-    // pillar), judged as a whole: a place is wrong only when it is on the wrong side of the shape (inside a pillar,
-    // outside the cage), or nearer its side than keep, and is put right through the nearest side. Top and keep as a wall's.
+    // pillar, the cell from outside), judged as a whole: a place is wrong only when it is on the wrong side of the shape
+    // (inside a pillar, outside the cage), or nearer its side than keep, and is put right through the nearest side. Top
+    // and keep as a wall's. open: a side that holds nothing (a broken door's doorway, from corner `open` to the next): a
+    // place whose nearest side it is is free, and a line through it crosses nothing; -1 none. heldLimbsFree: the limbs of
+    // a body the walls' push holds this picture are let through it (a game wall of its own, which holds a walker as in
+    // any match, a hand over the barricade); its hips and a carried body's limbs are kept as any shape's.
     struct Solid
     {
         std::vector<std::pair<float, float>> corners;
         bool inside = true;
         float top = 1e9f;
         float keep = 4.0f;
+        int open = -1;
+        bool heldLimbsFree = false;
     };
 
     // One fighter and what it is kept off this picture

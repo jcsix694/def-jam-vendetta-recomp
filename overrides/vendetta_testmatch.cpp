@@ -601,4 +601,11 @@ namespace vendetta_testmatch
     }
 }
 
+// a test match's dummy (a computer player whose brain never runs): code that plays the computer leaves it alone
+bool vendetta_testmatch_dummy(uint32_t player)
+{
+    using namespace vendetta_testmatch;
+    return g_started && player < uint32_t(g_setup.count) && g_setup.fighters[player].control == Control::Dummy;
+}
+
 void installVendettaTestMatch(PS2Runtime &runtime) { vendetta_testmatch::install(runtime); }

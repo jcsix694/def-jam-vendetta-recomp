@@ -152,6 +152,7 @@ namespace vendetta_cage_climb
     CageNumbers g_cellNumbers{};
     // the rules' numbers, from the cage's cage.json (the standard cage's when it has none); a cell's its own
     const CageNumbers &num() { return g_cell ? g_cellNumbers : vendetta_cage::cageFile().numbers; }
+    constexpr float kDoorFeetRoom = 1.0f; // over the cell's door, the feet at most this under the frame's top
     // the bars' taps for this fighter: the file's, times a factor by its momentum (more taps with an empty meter, fewer
     // with a full one, a straight line between)
     int32_t tapsFor(uint8_t *rdram, uint32_t fighter, int32_t taps);
@@ -1344,7 +1345,42 @@ namespace vendetta_cage_climb
         in.up = (held & kUp) ? 1 : 0;
         in.down = (held & kDown) ? 1 : 0;
         if (held & (kLeft | kRight))
-            in.along = ((held & kRight) ? 1 : -1) * static_cast<int32_t>(screenSign(cl));
+        {
+            // the cell's walls to the sides of the camera (the climber facing more across the screen than into it): the
+            // climber's own left and right (along the side's way, (tx, tz) = (nz, -nx), is the climber's left); elsewhere
+            // the screen's
+            if (g_cell && std::fabs(c.nx) > std::fabs(c.nz))
+                in.along = (held & kRight) ? -1 : 1;
+            else
+                in.along = ((held & kRight) ? 1 : -1) * static_cast<int32_t>(screenSign(cl));
+        }
+        // the cell's door: over it the feet stay above its frame (no step down into the doorway, no letting go there,
+        // and sideways onto it only that high)
+        if (g_cell && c.phase == CAGE_PHASE_HANG && (in.along != 0 || in.down))
+        {
+            const float feet = std::min(readFloat(rdram, fighter + kPoints + 12u * 16u + 4u),
+                                        readFloat(rdram, fighter + kPoints + 12u * 19u + 4u));
+            float x = 0.0f, z = 0.0f, top = 0.0f;
+            if (in.along != 0)
+            {
+                cage_rules_world(&c, c.out, c.along + num().stepSide * static_cast<float>(in.along), &x, &z);
+                if (vendetta_cell::overDoor(x, z, top) && feet < top - kDoorFeetRoom)
+                {
+                    if (logOn() && c.pictures % 30 == 0)
+                        std::cerr << "[cage] climb: player " << index << " kept off the door (feet " << feet
+                                  << ", the frame's top " << top << ")" << std::endl;
+                    in.along = 0;
+                }
+            }
+            cage_rules_world(&c, c.out, c.along, &x, &z);
+            if (in.down && vendetta_cell::overDoor(x, z, top) && feet - num().stepUp < top - kDoorFeetRoom)
+            {
+                if (logOn() && c.pictures % 30 == 0)
+                    std::cerr << "[cage] climb: player " << index << " over the door: no lower (feet " << feet
+                              << ", the frame's top " << top << ")" << std::endl;
+                in.down = 0;
+            }
+        }
         in.momentum = readFloat(rdram, fighter + kMomentum);
         in.blazin = (Ps2FastRead8(rdram, fighter + kBlazin) & 2u) ? 1 : 0;
         in.step = readFloat(rdram, kMatchStep);
@@ -2115,6 +2151,19 @@ bool vendetta_cage::anyoneWaiting(uint8_t *rdram)
 {
     using namespace vendetta_cage_climb;
     return g_active && (g_waiting[0] || g_waiting[1] || g_waiting[2] || g_waiting[3]) && cageMatch(rdram);
+}
+
+bool vendetta_cage::cellClimber(uint8_t *rdram, uint32_t fighter, float &x, float &z, float &nx, float &nz, bool &canShake)
+{
+    using namespace vendetta_cage_climb;
+    const int index = indexOf(fighter);
+    if (!g_cell || index < 0 || !vendetta_cage::climbing(rdram, fighter))
+        return false;
+    const CageClimber &c = g_climbs[index].c;
+    x = readFloat(rdram, fighter + kHips), z = readFloat(rdram, fighter + kHips + 8u);
+    nx = -c.nx, nz = -c.nz; // the climber faces the middle from outside
+    canShake = cage_rules_can_be_shaken(&c) != 0;
+    return true;
 }
 
 bool vendetta_cage::climbing(uint8_t *rdram, uint32_t fighter)
