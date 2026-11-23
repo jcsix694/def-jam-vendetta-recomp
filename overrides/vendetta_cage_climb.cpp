@@ -468,8 +468,19 @@ namespace vendetta_cage_climb
         uint32_t toRope = 0; // the stick held toward the rope to get on: nothing until let go
         float cpuRest = 0;   // a computer resting on the truss: pictures so far
         int cpuChoice = 0;   // a computer with an opponent higher on another side: 0 not yet, 1 race on, 2 come down
+        int roofStep = 0;    // a cell's top: 1 standing up (326A), 2 crouching down to climb off (326B), 3 then down
+        int roofPictures = 0;
+        float roofFromX = 0, roofFromZ = 0; // crouching down: where it stood (the anchor eased from there to the crouch's)
     };
     Climb g_climbs[4];
+    // a cell's climber that stood up on the roof: its climb as it was crouched there, to crouch and climb down again
+    // from any edge (cage_rules_move_to_side turns it to that wall)
+    CageClimber g_roofClimber[4] = {};
+    bool g_hasRoofClimber[4] = {};
+    constexpr uint32_t kStandUp = 0x326Au, kCrouchDown = 0x326Bu; // the cell's own clips (standard\cell\animations)
+    constexpr float kCrouchFeetAhead = 0.32f; // H201's feet are this far ahead of its anchor (the stand-up's anchor is
+                                              // under the feet)
+    constexpr float kRoofEdgeReach = 8.0f;    // the climb down starts with the hips this near the roof's edge
     // tag and handicap: a team member over the top while a team-mate is still in: out of play (+0x5BC bit 2 cleared, as
     // the game's own out-of-play: pins and KOs skip him), down the outside, then waiting there, standing, unable to move
     // (still in state 102) until the match is decided
@@ -1222,6 +1233,8 @@ namespace vendetta_cage_climb
     }
 
     // state 102: the climber, each picture
+    bool roofPicture(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index, Climb &cl, uint32_t held);
+
     void climbState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_runtime = runtime;
@@ -1330,6 +1343,8 @@ namespace vendetta_cage_climb
             else
                 cl.cpuRest = 0.0f;
         }
+        if (g_cell && roofPicture(rdram, ctx, fighter, index, cl, held))
+            return; // standing up on the cell's top, or crouching down to climb off it
         if (!(held & cl.toRope))
             cl.toRope = 0;
         held &= ~cl.toRope;
@@ -1344,6 +1359,10 @@ namespace vendetta_cage_climb
         in.clipEnded = left <= 0.0f ? 1 : 0;
         in.up = (held & kUp) ? 1 : 0;
         in.down = (held & kDown) ? 1 : 0;
+        if (cl.roofStep == 3 && c.phase != CAGE_PHASE_ON_CELL)
+            cl.roofStep = 0; // off the top: the climb as ever
+        else if (cl.roofStep == 3)
+            in.up = 0, in.down = 1, in.along = 0; // crouched to climb off the roof: down (the rules take it back off the top)
         if (held & (kLeft | kRight))
         {
             // the cell's walls to the sides of the camera (the climber facing more across the screen than into it): the
@@ -1785,8 +1804,20 @@ namespace vendetta_cage_climb
 
     // Hell in a Cell: triangle with the stick into one of the cell's wall pieces, standing on the floor outside within
     // reach of it (vendetta_cell::climbSide): the climb from the floor (true: started, the check's caller told it fired)
+    bool tryRoofClimbDown(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index);
+
     bool tryCellClimb(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
     {
+        if (g_cell && index >= 0 && vendetta_cell::onRoof(rdram, fighter))
+        {
+            // on the roof: only the climb down at its edge; nothing of the ring, the apron or the cell's walls below
+            if (!tryRoofClimbDown(rdram, ctx, fighter, index))
+            {
+                SET_GPR_U64(ctx, 2, 0u);
+                ctx->pc = getRegU32(ctx, 31);
+            }
+            return true;
+        }
         if (!g_cell || index < 0 || vendetta_animations_cageClip(CAGE_CLIP_ONTO) == 0u ||
             !(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || (Ps2FastRead8(rdram, fighter + kSide) & kComputer))
             return false;
@@ -1824,6 +1855,132 @@ namespace vendetta_cage_climb
         setState(rdram, fighter, kClimbState); // state 102 runs this picture: it starts the clip
         sayStarted(rdram, fighter, cl, out);
         place(rdram, fighter, out);
+        SET_GPR_U64(ctx, 2, 1u);
+        ctx->pc = getRegU32(ctx, 31);
+        return true;
+    }
+
+    // the anchor and facing for a clip of the cell's top: the crouch's anchor (the climb's) moved to under the feet, on
+    // the roof, facing the way the crouch faces (across the top: the climber's frame's way in)
+    void roofAnchor(uint8_t *rdram, uint32_t fighter, const CageClimber &c)
+    {
+        float x = 0.0f, z = 0.0f;
+        cage_rules_world(&c, c.out, c.along, &x, &z);
+        const float facing = std::atan2(c.nx, c.nz) * 180.0f / 3.14159265f;
+        writeFloat(rdram, fighter + kX, x + c.nx * kCrouchFeetAhead);
+        writeFloat(rdram, fighter + kY, vendetta_cell::roofHeight());
+        writeFloat(rdram, fighter + kZ, z + c.nz * kCrouchFeetAhead);
+        writeFloat(rdram, fighter + kFacing, facing);
+        writeFloat(rdram, fighter + 0x148u, facing);
+    }
+
+    // in state 102 on the cell's top, before the rules' picture: up while crouched stands up (326A, then the game's
+    // standing, on the roof); the crouch down to climb off (326B, then the rules' crouch with down pressed, the way down
+    // as from the climb). True: this picture is done here
+    bool roofPicture(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index, Climb &cl, uint32_t held)
+    {
+        CageClimber &c = cl.c;
+        const bool clipEnded = readFloat(rdram, fighter + kRemaining) <= 0.0f;
+        // onto the cell's top flows straight into standing up (the user: "it should flow from the climb onto the
+        // standing"): 326A's first frame is the crouch's pose 3267 ends on
+        if (cl.roofStep == 0 && c.phase == CAGE_PHASE_ON_CELL && vendetta_animations_cageClip(kStandUp) != 0u)
+        {
+            cl.roofStep = 1, cl.roofPictures = 0;
+            g_roofClimber[index] = c;
+            g_hasRoofClimber[index] = true;
+            say(rdram, fighter, cl, "stands up on the cell's top", c.phase, c.hold, c.out, c.along, c.y);
+            roofAnchor(rdram, fighter, c);
+            finish(rdram, ctx, fighter, kStandUp, 0u); // a cut: its first frame is the crouch's pose
+            return true;
+        }
+        if (cl.roofStep == 1)
+        {
+            if (++cl.roofPictures > 1 && clipEnded)
+            {
+                // standing on the roof: the game's own from here (its stance blended in), held at the roof's height
+                cl = Climb();
+                vendetta_cell::setOnRoof(rdram, fighter, true);
+                writeFloat(rdram, fighter + kY, vendetta_cell::roofHeight());
+                if (logOn())
+                    std::cerr << "[cell] climb: player " << index << " stands on the roof at (" << readFloat(rdram, fighter + kX)
+                              << ", " << readFloat(rdram, fighter + kZ) << ")" << std::endl;
+                setState(rdram, fighter, kStanding);
+            }
+            finish(rdram, ctx, fighter, 0u);
+            return true;
+        }
+        if (cl.roofStep == 2)
+        {
+            // the anchor eased from where it stood to where the crouch is (near a corner the climb starts further along:
+            // moved at once it slid there in a picture)
+            roofAnchor(rdram, fighter, c);
+            const float frame = readFloat(rdram, fighter + kFrame), left = readFloat(rdram, fighter + kRemaining);
+            const float u = cl.roofPictures == 0 ? 0.0f : std::clamp(frame / std::max(frame + left, 1.0f), 0.0f, 1.0f);
+            const float k = u * u * (3.0f - 2.0f * u);
+            writeFloat(rdram, fighter + kX, cl.roofFromX + (readFloat(rdram, fighter + kX) - cl.roofFromX) * k);
+            writeFloat(rdram, fighter + kZ, cl.roofFromZ + (readFloat(rdram, fighter + kZ) - cl.roofFromZ) * k);
+            if (cl.roofPictures++ == 0)
+            {
+                finish(rdram, ctx, fighter, kCrouchDown, 2u); // blended in from the stance
+                return true;
+            }
+            if (clipEnded)
+            {
+                // crouched: the climb's own crouch from here, at its own anchor, this same picture (326B's last pose is
+                // the crouch's, measured from the roof under the feet: left showing while the climb's crouch moved the
+                // anchor to its own, the body dropped 14 onto the wall for a picture); then down pressed (back off the
+                // top, the way down)
+                cl.roofStep = 3;
+                say(rdram, fighter, cl, "crouched to climb off the roof", c.phase, c.hold, c.out, c.along, c.y);
+                float x = 0.0f, z = 0.0f;
+                cage_rules_world(&c, c.out, c.along, &x, &z);
+                const float facing = std::atan2(c.nx, c.nz) * 180.0f / 3.14159265f;
+                writeFloat(rdram, fighter + kX, x);
+                writeFloat(rdram, fighter + kY, c.y);
+                writeFloat(rdram, fighter + kZ, z);
+                writeFloat(rdram, fighter + kFacing, facing);
+                writeFloat(rdram, fighter + 0x148u, facing);
+                finish(rdram, ctx, fighter, CAGE_CLIP_CELL_REST, 0u); // a cut: the same pose
+                return true;
+            }
+            finish(rdram, ctx, fighter, 0u);
+            return true;
+        }
+        return false;
+    }
+
+    // on the roof, at state 2's checks: triangle with the stick out through the roof's edge, the hips near it: turned to
+    // face in, crouched (326B) where the climb would crouch, then down as from the climb (over the door too: the climb
+    // keeps the feet above its frame there, the way down is along past it)
+    bool tryRoofClimbDown(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
+    {
+        if (!(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || !g_hasRoofClimber[index] ||
+            vendetta_animations_cageClip(kCrouchDown) == 0u || (Ps2FastRead8(rdram, fighter + kSide) & kComputer))
+            return false;
+        float nx = 0.0f, nz = 0.0f, x = 0.0f, z = 0.0f;
+        CageSide side{};
+        if (!vendetta_cell::roofEdge(rdram, fighter, kRoofEdgeReach, nx, nz, x, z, side))
+        {
+            if (logOn())
+                std::cerr << "[cell] climb: player " << index << " pressed triangle on the roof, not at its edge with the stick "
+                          << "out through it" << std::endl;
+            return false;
+        }
+        Climb &cl = g_climbs[index];
+        cl = Climb();
+        cl.c = g_roofClimber[index];
+        cage_rules_move_to_side(&num(), &side, 1, x, z, &cl.c);
+        cl.c.phase = CAGE_PHASE_ON_CELL;
+        cl.roofStep = 2, cl.roofPictures = 0;
+        cl.roofFromX = readFloat(rdram, fighter + kX), cl.roofFromZ = readFloat(rdram, fighter + kZ);
+        // the stick held out through the edge does nothing until let go (as getting on from the floor): out through the
+        // back edge is up, which on the wall climbed straight back up
+        cl.toRope = vendetta_camera::padDirections(rdram, fighter);
+        vendetta_cell::setOnRoof(rdram, fighter, false);
+        if (logOn())
+            std::cerr << "[cell] climb: player " << index << " climbs off the roof at the edge facing (" << nx << ", " << nz
+                      << "), along " << cl.c.along << std::endl;
+        setState(rdram, fighter, kClimbState); // state 102 runs this picture: the crouch
         SET_GPR_U64(ctx, 2, 1u);
         ctx->pc = getRegU32(ctx, 31);
         return true;
@@ -2222,6 +2379,7 @@ void vendetta_cage::climbMatchStarting(uint8_t *rdram, PS2Runtime &runtime)
     }
     g_active = cageMatch(rdram);
     g_cell = vendetta_cell::cellMatch(rdram); // (state 102's entry is the cell's then: it hands climbers here)
+    std::fill(std::begin(g_hasRoofClimber), std::end(g_hasRoofClimber), false);
     Ps2FastWrite32(rdram, entry, g_active ? kHookClimbState : g_tableWas);
     for (uint32_t s = kDiveFirst; s <= kDiveLast; ++s)
     {

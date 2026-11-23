@@ -23,8 +23,7 @@
 // Hell in a Cell's cell (vendetta_cell.cpp) is drawn the same way from its own model, cell4.vcage / cell6.vcage in the
 // cell's folder (no cell is built here: without its file nothing is drawn): each side at the cell's own distance (the
 // six-sided cell's slanted sides nearer than its front and back), and its roof (the file's version 3 marks the roof's
-// polygons) fading to half as strong as the fight camera rises over the roof's height (as the sides facing the camera),
-// so a fight on the floor behind the ring, which the camera watches from high up, is seen through it.
+// polygons) always drawn solid, wherever the camera is (fighters stand on it).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
@@ -777,11 +776,8 @@ namespace vendetta_cage_draw
         }
         auto alphaOf = [&](const Piece &p) {
             if (p.roof)
-                // a cell's roof: all of it with the camera 12 or more under it, fading as the camera rises to half as
-                // strong 3 over it, as the sides facing the camera (a fight on the floor behind the ring is watched from
-                // up there, through it), never gone
-                return kNearAlpha + static_cast<int>((kSolid - kNearAlpha) *
-                                                     std::clamp((g_roofTop + 3.0f - eyeY) / 15.0f, 0.0f, 1.0f));
+                return kSolid; // a cell's roof: always solid, wherever the camera is (the user: "always draw roof solid
+                               // no matter where": fighters stand on it)
             const bool towardCamera = p.sideB < 0 ? facing[p.side] : facing[p.side] && facing[p.sideB];
             int a = towardCamera ? kNearAlpha : kSolid;
             if (p.upright) // as the game fades its ring posts near the camera: 0.4 of it at the camera, all of it from 50 away

@@ -5,7 +5,7 @@
 // for Choose Match's HELL IN A CELL, a test match for "match type": "cell"). It is a normal match in every other way:
 // fighters leave the ring to the floor as the game lets them (nothing of the cage's keep-inside code tests this bit).
 // The cell stands on the floor round the ring: its sides at cell.json's "the cell's walls from the middle" (62), from
-// the floor to "the cell's height" (72); on the six-sided ring six sides, the front and back at the same distance, the
+// the floor to "the cell's height" (58.7: 20 feet as the cage is 15); on the six-sided ring six sides, the front and back at the same distance, the
 // two corners on the x axis pulled in to "six sides, the side corners from the middle" (64) so there is floor outside
 // them before the game's outside wall (77). There is floor inside it (the ring's side to the cell) and a strip outside.
 //
@@ -42,8 +42,8 @@
 // VENDETTA_CELLLOG=1 (=2: also a [celltrace] line for every fighter every picture while the fight runs): the cell's
 // walls built, the lists given them, each fighter's side as it changes, everything kept apart. A fighter's hips found
 // past the cell's line is always a line ("found past the cell's line"): nothing should be. VENDETTA_CELLTEST_PLACE=
-// <player>:<x>,<z>,<facing>[;...] (tests): once a match, when the fight starts, those players put on the floor there
-// (in any match, a cell or not).
+// <player>:<x>,<z>,<facing>[,<height>][;...] (tests): once a match, when the fight starts, those players put on the
+// floor there (in any match, a cell or not; the height for tests of the roof).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
@@ -110,6 +110,16 @@ namespace vendetta_cell_walls
     };
     std::vector<Piece> g_pieces;
     int g_door = -1; // the door's piece, -1 none
+    // the roof (stage 5b): a fighter standing on the cell's top (stood up from the climb's crouch there) is marked here;
+    // the game sees it on the floor (the floor's place flag) and its height is held at the cell's top (FUN_00132798 /
+    // FUN_00132830, a move's end, would set 0 or 10.5); its walls are the roof's edge only (a list of their own)
+    bool g_onRoof[4] = {};
+    uint32_t g_firstRoof = 0u;
+    constexpr uint32_t kRoofList = kArea + 0x80u; // { the roof's pair, 0 }
+    constexpr float kRoofEdgeHigh = 30.0f;        // the roof's edge faces from the top up this far
+    constexpr uint32_t kRoofPermissions = 0x80u;
+    constexpr uint32_t kSettle = 0x132798u, kSettlePlace = 0x132830u, kTurnbuckleStart = 0x13BF18u;
+    PS2Runtime::RecompiledFunction g_settleOriginal = nullptr, g_settlePlaceOriginal = nullptr, g_turnbuckleStart = nullptr;
     // the cell as one shape, for a body kept outside it (vendetta_wallkeep: a corner judged as a whole, so a hand inside
     // the cell by a corner goes out through the nearer side): the outline's corners with the door's two posts on its side;
     // the door's side the one from corner g_shapeDoor (the doorway once broken), -1 none
@@ -174,13 +184,15 @@ namespace vendetta_cell_walls
     // one face from a to b between the floor and the top, its front facing {fx, fz}: top(a), top(b), bottom(b),
     // bottom(a), its normal and size as FUN_00130ba8 works them out (vendetta_walls.cpp's putWall)
     void putFace(uint8_t *rdram, uint32_t at, float ax, float az, float bx, float bz, float fx, float fz, uint16_t number,
-                 uint16_t flags, uint32_t more)
+                 uint16_t flags, uint32_t more, float bottom = 0.0f, float top = -1.0f)
     {
         uint8_t *record = vendetta_store::host(at);
         std::memset(record, 0, kRecordBytes);
+        if (top < 0.0f)
+            top = g_numbers.height;
         for (int attempt = 0; attempt < 2; ++attempt)
         {
-            const V c[4] = {{ax, g_numbers.height, az}, {bx, g_numbers.height, bz}, {bx, 0.0f, bz}, {ax, 0.0f, az}};
+            const V c[4] = {{ax, top, az}, {bx, top, bz}, {bx, bottom, bz}, {ax, bottom, az}};
             std::memcpy(record, c, sizeof(c));
             V n = cross(sub(c[3], c[0]), sub(c[2], c[0]));
             const float size = length(n);
@@ -297,7 +309,26 @@ namespace vendetta_cell_walls
             Ps2FastWrite32(rdram, inner + 0x48u, i + 1 < m ? inner + kRecordBytes : 0u);
             Ps2FastWrite32(rdram, outer + 0x48u, i + 1 < m ? outer + kRecordBytes : 0u);
         }
-        g_end = g_firstOuter + m * kRecordBytes;
+        // the roof's edge: a face over each side from the roof up, facing in, held for those on the roof only (its own
+        // list); a plain stop (permissions 0x80: a runner stops at it, nothing crashes into thin air)
+        const uint32_t sides = static_cast<uint32_t>(n);
+        g_firstRoof = g_firstOuter + m * kRecordBytes;
+        for (uint32_t i = 0; i < sides; ++i)
+        {
+            const auto &p = g_outline[i], &q = g_outline[(i + 1) % sides];
+            const float dx = q.first - p.first, dz = q.second - p.second, len = std::sqrt(dx * dx + dz * dz);
+            const float ox = dz / len, oz = -dx / len;
+            const uint32_t r = g_firstRoof + i * kRecordBytes;
+            putFace(rdram, r, p.first, p.second, q.first, q.second, -ox, -oz, static_cast<uint16_t>(kFirstNumber + 40 + i),
+                    static_cast<uint16_t>(kind | stickInto(-ox, -oz)), kRoofPermissions, g_numbers.height,
+                    g_numbers.height + kRoofEdgeHigh);
+            Ps2FastWrite32(rdram, r + 0x48u, i + 1 < sides ? r + kRecordBytes : 0u);
+        }
+        g_end = g_firstRoof + sides * kRecordBytes;
+        Ps2FastWrite32(rdram, kPairs + 16u, g_firstRoof);
+        Ps2FastWrite32(rdram, kPairs + 20u, g_firstRoof + (sides - 1u) * kRecordBytes);
+        Ps2FastWrite32(rdram, kRoofList, kPairs + 16u);
+        Ps2FastWrite32(rdram, kRoofList + 4u, 0u);
         Ps2FastWrite32(rdram, kPairs, g_firstInner);
         Ps2FastWrite32(rdram, kPairs + 4u, g_firstInner + (m - 1u) * kRecordBytes);
         Ps2FastWrite32(rdram, kPairs + 8u, g_firstOuter);
@@ -379,6 +410,89 @@ namespace vendetta_cell_walls
     // VENDETTA_CELLTEST_PLACE (tests): a player put on the floor at the fight's start, standing, as the cage's door leaves
     // a fighter on the floor (the place, the height 0, the place flags the floor's)
     bool g_placed[4] = {};
+    // VENDETTA_CELLTEST_ROOF=1 (tests of the roof): a fighter put at the cell's top's height (the fifth number) is put on
+    // the roof, standing
+    bool roofTest()
+    {
+        static const bool on = []() { const char *v = std::getenv("VENDETTA_CELLTEST_ROOF"); return v && *v == '1'; }();
+        return on;
+    }
+    bool onRoofAt(uint32_t f)
+    {
+        const uint32_t player = (f - kFighters) / kFighterSize;
+        return g_on && f >= kFighters && player < 4u && (f - kFighters) % kFighterSize == 0u && g_onRoof[player];
+    }
+    void roofPlace(uint8_t *rdram, uint32_t f)
+    {
+        Ps2FastWrite16(rdram, f + kPlace,
+                       static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kInRing | kOnApron)) | kOnFloor));
+    }
+    // FUN_00132798(fighter), a move's end: the height 0 or 10.5 and the place flags by the move's +0x388 (then
+    // FUN_00132830): on the roof, the roof's height and the floor's flag
+    void settle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t f = getRegU32(ctx, 4);
+        if (onRoofAt(f))
+        {
+            writeFloat(rdram, f + kY, g_numbers.height);
+            roofPlace(rdram, f);
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        g_settleOriginal(rdram, ctx, runtime);
+    }
+    // FUN_00132830(fighter): the place flags by the move's +0x388 (ring, floor or apron): on the roof, the floor's
+    void settlePlace(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t f = getRegU32(ctx, 4);
+        if (onRoofAt(f))
+        {
+            roofPlace(rdram, f);
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        g_settlePlaceOriginal(rdram, ctx, runtime);
+    }
+    // FUN_001b2230(slot): a fighter's silhouette into the shadow picture the floor and the mat are drawn with (the match's
+    // picture, 0x11A1D4, each fighter in turn): one on the roof casts none down there (the user: "I dont think the
+    // shadow should appear on teh floor if they are on top of the cell")
+    PS2Runtime::RecompiledFunction g_silhouette = nullptr;
+    void silhouette(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t slot = getRegU32(ctx, 4);
+        if (slot < 4u && g_on && g_onRoof[Ps2FastRead32(rdram, kFighters + kFighterSize * slot + kPlayer) & 3u])
+        {
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        g_silhouette(rdram, ctx, runtime);
+    }
+    // FUN_0013bf18, state 2's check: climbing a turnbuckle: never from the roof
+    void turnbuckleStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (onRoofAt(getRegU32(ctx, 4)))
+        {
+            SET_GPR_U64(ctx, 2, 0u);
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        g_turnbuckleStart(rdram, ctx, runtime);
+    }
+    // each picture, a fighter on the roof found at another height (a way of changing it not hooked): put back, a line
+    void roofHold(uint8_t *rdram, uint32_t f)
+    {
+        const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+        if (!g_onRoof[player])
+            return;
+        const float y = readFloat(rdram, f + kY);
+        if (std::fabs(y - g_numbers.height) < 0.01f)
+            return;
+        std::cerr << "[cell] roof: player " << player << " found at height " << y << " (state " << Ps2FastRead32(rdram, f + kState)
+                  << ", place 0x" << std::hex << Ps2FastRead16(rdram, f + kPlace) << std::dec << "): put back on the roof"
+                  << std::endl;
+        moveBy(rdram, f, 0.0f, g_numbers.height - y, 0.0f);
+        roofPlace(rdram, f);
+    }
     void testPlace(uint8_t *rdram, uint32_t fighter)
     {
         static const char *asked = std::getenv("VENDETTA_CELLTEST_PLACE");
@@ -395,18 +509,21 @@ namespace vendetta_cell_walls
         for (const char *at = asked; at && *at; at = std::strchr(at, ';') ? std::strchr(at, ';') + 1 : nullptr)
         {
             unsigned who = 9u;
-            float x = 0.0f, z = 0.0f, facing = 0.0f;
-            if (std::sscanf(at, "%u:%f,%f,%f", &who, &x, &z, &facing) >= 3 && who == player)
+            float x = 0.0f, z = 0.0f, facing = 0.0f, y = 0.0f;
+            if (std::sscanf(at, "%u:%f,%f,%f,%f", &who, &x, &z, &facing, &y) >= 3 && who == player)
             {
-                // the body points with it, so its side is found where it was put
-                moveBy(rdram, fighter, x - readFloat(rdram, fighter + kX), -readFloat(rdram, fighter + kY),
+                // the body points with it, so its side is found where it was put (y: a height, tests of the roof)
+                moveBy(rdram, fighter, x - readFloat(rdram, fighter + kX), y - readFloat(rdram, fighter + kY),
                        z - readFloat(rdram, fighter + kZ));
                 writeFloat(rdram, fighter + kFacing, facing);
                 writeFloat(rdram, fighter + kClipFacing, facing);
                 Ps2FastWrite16(rdram, fighter + kPlace, static_cast<uint16_t>(
                                                             (Ps2FastRead16(rdram, fighter + kPlace) & ~(kInRing | kOnApron)) | kOnFloor));
                 g_side[player] = -1;
-                std::cerr << "[cell] test: player " << player << " put on the floor at (" << x << ", " << z << ")" << std::endl;
+                if (roofTest() && y > 0.0f)
+                    g_onRoof[player] = true;
+                std::cerr << "[cell] test: player " << player << " put on the floor at (" << x << ", " << z << ")"
+                          << (y != 0.0f ? " at a height " + std::to_string(y) : std::string()) << std::endl;
             }
         }
         g_placed[player] = true;
@@ -455,6 +572,15 @@ namespace vendetta_cell_walls
     {
         if (!on(rdram) || a == 0u || b == 0u || a == b)
             return false;
+        // one on the roof and one not: two levels, nothing reaches between them (the user: "i shouldnt be able to
+        // interact with someone when im on top of the cage and they are not, only when we are on the same level")
+        // (one on the cell's wall, climbing, is a level of its own: going over the top its hips pass inside the cell's
+        // line 70 up, and the body push shoved one standing inside below)
+        auto level = [&](uint32_t f) {
+            return g_onRoof[Ps2FastRead32(rdram, f + kPlayer) & 3u] ? 2 : vendetta_cage::climbing(rdram, f) ? 1 : 0;
+        };
+        if (level(a) != level(b))
+            return true;
         const float ax = readFloat(rdram, a + kHips), az = readFloat(rdram, a + kHips + 8u);
         const float bx = readFloat(rdram, b + kHips), bz = readFloat(rdram, b + kHips + 8u);
         for (const Piece &p : g_pieces)
@@ -512,6 +638,7 @@ namespace vendetta_cell_walls
                           << static_cast<int>(g_doorDamage * 100.0f + 0.5f) << "%" << std::endl;
                 shake = DoorShake();
             }
+            roofHold(rdram, f);
             if (g_trace)
             {
                 static uint32_t picture = 0u;
@@ -527,7 +654,17 @@ namespace vendetta_cell_walls
                           << Ps2FastRead32(rdram, f + 0x7A0u) << " stick 0x" << Ps2FastRead32(rdram, f + kHeld)
                           << " run 0x" << Ps2FastRead16(rdram, f + 0x5B6u) << std::dec << " facing "
                           << readFloat(rdram, f + kFacing) << " clipfacing " << readFloat(rdram, f + kClipFacing)
+                          << " y " << readFloat(rdram, f + kY) << " place 0x" << std::hex
+                          << Ps2FastRead16(rdram, f + kPlace) << std::dec << " hy " << readFloat(rdram, f + kHips + 4u)
                           << std::endl;
+            }
+            if (g_onRoof[player])
+            {
+                // on the roof: held inside its edge (a body a move carries too); none of the cell's sides
+                vendetta_wallkeep::Fighter kept{f, {}};
+                kept.solids.push_back({g_outline, true, 1e9f, kKeep});
+                out.push_back(std::move(kept));
+                continue;
             }
             if (shake.on || side < 0 || Ps2FastRead32(rdram, f + kState) == kShakeState)
                 continue; // the door's shaker, a climber and the climb's shaker are placed by their own state
@@ -692,6 +829,12 @@ namespace vendetta_cell_walls
     void edgeCross(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_runtime = runtime;
+        if (onRoofAt(getRegU32(ctx, 4)))
+        {
+            SET_GPR_U64(ctx, 2, 0u); // no edge on the roof (the ring's, the apron's)
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
         if (!tryDoorShake(rdram, ctx, getRegU32(ctx, 4)))
             g_edgeCross(rdram, ctx, runtime);
     }
@@ -958,6 +1101,7 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
 {
     using namespace vendetta_cell_walls;
     g_newMatch = true;
+    std::fill(std::begin(g_onRoof), std::end(g_onRoof), false);
     g_doorBroken = false;
     g_doorDamage = 0.0f;
     for (DoorShake &d : g_shakes)
@@ -992,6 +1136,8 @@ uint32_t vendetta_cell::walls(uint8_t *rdram, uint32_t fighter, uint32_t gameLis
     testPlace(rdram, fighter); // (tests) in any match
     if (!g_on || list == 0u || gameList - kGameFloorLists >= 0x40u)
         return list;
+    if (g_onRoof[Ps2FastRead32(rdram, fighter + kPlayer) & 3u] && g_firstRoof)
+        return kRoofList; // the roof's edge only (nothing else reaches up there)
     return sideList(rdram, list, sideOf(rdram, fighter));
 }
 
@@ -1028,7 +1174,8 @@ CageNumbers vendetta_cell::climbNumbers()
     n.wires = g_numbers.walls - wireDepth;
     n.height = g_numbers.height;
     n.stepCost = 0.0f;
-    n.steps = 7;
+    n.steps = 4;          // (cell.json's "climb" says it too: 4 steps of 5.07, the top hold 12.6 under the top as the
+    n.stepUp = 5.0667f;   // cage's, for a cell 58.7 high)
     n.ontoCell = 1;
     n.fallBack = 0.2f;
     if (g_climb.isObject())
@@ -1297,6 +1444,55 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     return CpuWay::Wait; // the door shut, seen from outside: it is broken only from inside
 }
 
+bool vendetta_cell::onRoof(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    return on(rdram) && g_onRoof[Ps2FastRead32(rdram, fighter + kPlayer) & 3u];
+}
+
+void vendetta_cell::setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt)
+{
+    using namespace vendetta_cell_walls;
+    const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+    if (g_onRoof[player] != onIt)
+        std::cerr << "[cell] player " << player << (onIt ? " stands on the roof" : " leaves the roof") << std::endl;
+    g_onRoof[player] = onIt;
+    if (onIt)
+        roofPlace(rdram, fighter);
+}
+
+float vendetta_cell::roofHeight() { return vendetta_cell_walls::g_numbers.height; }
+
+
+bool vendetta_cell::roofEdge(uint8_t *rdram, uint32_t fighter, float reach, float &nx, float &nz, float &x, float &z,
+                             CageSide &side)
+{
+    using namespace vendetta_cell_walls;
+    if (!on(rdram) || !g_onRoof[Ps2FastRead32(rdram, fighter + kPlayer) & 3u])
+        return false;
+    // the roof's edge nearest the hips, within reach, the stick out through it
+    const float hx = readFloat(rdram, fighter + kHips), hz = readFloat(rdram, fighter + kHips + 8u);
+    const uint32_t held = Ps2FastRead32(rdram, fighter + kHeld) & 0xFu;
+    float best = reach;
+    bool found = false;
+    for (size_t i = 0, n = g_outline.size(); i < n; ++i)
+    {
+        const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+        const float dx = q.first - p.first, dz = q.second - p.second, len = std::sqrt(dx * dx + dz * dz);
+        const float ox = dz / len, oz = -dx / len;
+        const float d = -((hx - p.first) * ox + (hz - p.second) * oz); // in from the edge
+        const float t = ((hx - p.first) * dx + (hz - p.second) * dz) / (len * len);
+        // (stickInto(f) is the way into a face whose front faces f: out through the edge is into one facing in)
+        if (d < 0.0f || d > best || t < 0.0f || t > 1.0f || !(held & stickInto(-ox, -oz)))
+            continue;
+        best = d, found = true;
+        nx = ox, nz = oz, x = hx, z = hz;
+        // the whole side as a wall to climb (its ends along (tx, tz) = (nz, -nx))
+        side = CageSide{ox, oz, p.first * ox + p.second * oz, p.first * oz - p.second * ox, q.first * oz - q.second * ox};
+    }
+    return found;
+}
+
 bool vendetta_cell::overDoor(float x, float z, float &top)
 {
     using namespace vendetta_cell_walls;
@@ -1331,7 +1527,11 @@ void installVendettaCell(PS2Runtime &runtime)
         PS2Runtime::RecompiledFunction replacement;
         const char *name;
     };
-    const Wrap wraps[] = {{kReceivers, &g_receivers, receivers, "FUN_001288c8"},
+    const Wrap wraps[] = {{kSettle, &g_settleOriginal, settle, "FUN_00132798"},
+                          {kSettlePlace, &g_settlePlaceOriginal, settlePlace, "FUN_00132830"},
+                          {kTurnbuckleStart, &g_turnbuckleStart, turnbuckleStart, "FUN_0013bf18"},
+                          {0x1B2230u, &g_silhouette, silhouette, "FUN_001b2230"},
+                          {kReceivers, &g_receivers, receivers, "FUN_001288c8"},
                           {kReach, &g_reach, reach, "FUN_00101d28"},
                           {kGrabPair, &g_grabPair, grabPair, "FUN_0011db38"},
                           {kEdgeCross, &g_edgeCross, edgeCross, "FUN_0013c098"},

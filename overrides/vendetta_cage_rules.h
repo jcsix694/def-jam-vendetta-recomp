@@ -25,7 +25,7 @@
 #define CAGE_RULES_API
 #endif
 
-#define CAGE_RULES_VERSION 10
+#define CAGE_RULES_VERSION 11
 
 /* The cage's clips by the numbers they had in the game they were converted from; the hang at the rope hold is the hang
  * a second time, with its own playback record (the top rope bent to the foot). */
@@ -375,6 +375,12 @@ CAGE_RULES_API void cage_rules_start_side(const CageNumbers *numbers, const Cage
 
 /* Version 10: a place in the climber's frame (out, along) in the world (x, z) */
 CAGE_RULES_API void cage_rules_world(const CageClimber *climber, float out, float along, float *x, float *z);
+
+/* Version 11: a climber turned to another wall (`outside` its side's outside, as cage_rules_start_side decides), keeping
+ * its phase, hold, height and how far out it is in its frame, its place along the new wall at (x, z) (kept off the
+ * corners): a cell's climber crouched on the cell's top again where it stood up, to climb down from another edge */
+CAGE_RULES_API void cage_rules_move_to_side(const CageNumbers *numbers, const CageSide *side, int32_t outside, float x,
+                                            float z, CageClimber *climber);
 
 /* One picture of the climb. 0 = the climber isn't climbing (phase none: the caller makes it stand). */
 CAGE_RULES_API int32_t cage_rules_picture(const CageNumbers *numbers, const CageHeights *heights, CageClimber *climber,

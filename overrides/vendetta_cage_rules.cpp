@@ -670,6 +670,32 @@ void cage_rules_start_side(const CageNumbers *numbers, const CageSide *side, flo
     *out = o;
 }
 
+void cage_rules_move_to_side(const CageNumbers *numbers, const CageSide *side, int32_t outside, float x, float z,
+                             CageClimber *climber)
+{
+    const CageNumbers &n = *numbers;
+    const CageSide &w = *side;
+    CageClimber &c = *climber;
+    // the frame as cage_rules_start_side makes it for this wall; every number measured in the frame kept, but along
+    // (and the places kept beside it, by how far they were from it)
+    const float s = outside ? -1.0f : 1.0f;
+    c.nx = s * w.nx;
+    c.nz = s * w.nz;
+    c.tx = c.nz;
+    c.tz = -c.nx;
+    const float mid = 0.5f * (w.alongFrom + w.alongTo);
+    c.halfSide = 0.5f * std::fabs(w.alongTo - w.alongFrom);
+    c.offOut = outside ? n.walls + w.distance : n.walls - w.distance;
+    c.offAlong = -s * mid;
+    const float along = std::clamp(x * c.tx + z * c.tz + c.offAlong, -(c.halfSide - n.cornerRoom), c.halfSide - n.cornerRoom);
+    const float moved = along - c.along;
+    c.along = along;
+    c.perchAlong += moved;
+    c.fromAlong += moved;
+    c.toAlong += moved;
+    c.writtenAlong += moved;
+}
+
 void cage_rules_world(const CageClimber *climber, float out, float along, float *x, float *z)
 {
     const CageClimber &c = *climber;

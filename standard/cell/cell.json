@@ -1,14 +1,14 @@
 {
   "numbers": {
     "the cell's walls from the middle": 62.0,
-    "the cell's height": 72.0,
+    "the cell's height": 58.6667,
     "six sides, the side corners from the middle": 64.0,
     "the door's taps": 60,
     "breaking the door, momentum": 20
   },
   "climb": {
-    "steps to the top hold": 7,
-    "a step up": 4.8,
+    "steps to the top hold": 4,
+    "a step up": 5.0667,
     "a step's momentum": 0,
     "onto the top of the cell": 1,
     "a fall's way back, times": 0.2

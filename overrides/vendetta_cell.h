@@ -15,7 +15,8 @@ namespace vendetta_cell
     struct Numbers
     {
         float walls = 62.0f;     // "the cell's walls from the middle": its sides (the six-sided cell's front and back)
-        float height = 72.0f;    // "the cell's height": from the floor to its top
+        float height = 58.6667f; // "the cell's height": from the floor to its top (20 feet, as the cage's 44 over the
+                                 // mat is 15)
         float sixCorner = 64.0f; // "six sides, the side corners from the middle": the six-sided cell's corners on the x
                                  // axis, pulled in from a regular hexagon's (71.6 for walls at 62) to leave room outside
         float doorTaps = 60.0f;  // "the door's taps": the taps that break the door (the cage's top's two bars, 30 + 30),
@@ -61,6 +62,14 @@ namespace vendetta_cell
     // The computer round the cell (stage 5, vendetta_cage_cpu.cpp). A fighter's side while the fight runs: 0 inside, 1
     // outside, -1 not known (not a cell match, the fight not running)
     int fighterSide(uint8_t *rdram, uint32_t fighter);
+    // The roof (stage 5b): a fighter standing on the cell's top (it stood up there, vendetta_cage_climb.cpp); the game
+    // sees it on the floor, its height held at roofHeight(), its walls the roof's edge only
+    bool onRoof(uint8_t *rdram, uint32_t fighter);
+    void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
+    float roofHeight();
+    // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that
+    // edge's outward normal and the hips' place (the climb down starts there)
+    bool roofEdge(uint8_t *rdram, uint32_t fighter, float reach, float &nx, float &nz, float &x, float &z, CageSide &side);
     // The cell in the way of a walk from one fighter to the other: on two sides, its wall between them (not the broken
     // doorway); both outside, a straight walk would catch it (its corner, with the body's width)
     bool wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b);
