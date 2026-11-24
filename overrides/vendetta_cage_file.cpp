@@ -238,6 +238,32 @@ namespace vendetta_cage_file
     }
 }
 
+void vendetta_cage::readClipValues(const vendetta_mods::Json &root, CageFile &into, std::vector<std::string> &skipped)
+{
+    using namespace vendetta_cage_file;
+    if (const Json *bends = root.find("rope bends"); bends && bends->isObject())
+        readRopeBends(*bends, into, skipped);
+    if (const Json *sounds = root.find("sounds"); sounds && sounds->isObject())
+        for (const auto &[key, list] : sounds->members)
+            into.sounds[key] = list;
+    if (const Json *speeds = root.find("speeds"); speeds && speeds->isObject())
+        for (const auto &[key, value] : speeds->members)
+        {
+            double v = 0.0;
+            if (number(value, v) && v >= 1.0 && v <= 255.0)
+                into.speeds[key] = static_cast<uint32_t>(v);
+            else
+                skipped.push_back("speeds \"" + key + "\" (1 to 255)");
+        }
+    if (const Json *loops = root.find("loops"); loops && loops->isArray())
+    {
+        into.loops.clear();
+        for (const Json &key : loops->items)
+            if (key.isString())
+                into.loops.insert(key.text);
+    }
+}
+
 void vendetta_cage::applyClimbNumbers(const vendetta_mods::Json &numbers, ClimbNumbers &n, std::vector<std::string> &skipped)
 {
     LeaveNumbers leave;
@@ -277,27 +303,7 @@ void vendetta_cage::readCageFile()
         return;
     }
     std::vector<std::string> skipped;
-    if (const Json *bends = root.find("rope bends"); bends && bends->isObject())
-        readRopeBends(*bends, g_file, skipped);
-    if (const Json *sounds = root.find("sounds"); sounds && sounds->isObject())
-        for (const auto &[key, list] : sounds->members)
-            g_file.sounds[key] = list;
-    if (const Json *speeds = root.find("speeds"); speeds && speeds->isObject())
-        for (const auto &[key, value] : speeds->members)
-        {
-            double v = 0.0;
-            if (number(value, v) && v >= 1.0 && v <= 255.0)
-                g_file.speeds[key] = static_cast<uint32_t>(v);
-            else
-                skipped.push_back("speeds \"" + key + "\" (1 to 255)");
-        }
-    if (const Json *loops = root.find("loops"); loops && loops->isArray())
-    {
-        g_file.loops.clear();
-        for (const Json &key : loops->items)
-            if (key.isString())
-                g_file.loops.insert(key.text);
-    }
+    readClipValues(root, g_file, skipped);
     if (const Json *numbers = root.find("numbers"); numbers && numbers->isObject())
         readNumbers(*numbers, g_file.numbers, g_file.leave, g_file.cpu, skipped);
     if (const Json *custom = root.find("custom sounds"); custom && custom->isObject())

@@ -106,6 +106,11 @@ namespace vendetta_cage
     void readCageFile();
     const CageFile &cageFile();
 
+    // A file's own values for its animations, as cage.json has them: "rope bends", "sounds", "speeds", "loops" (each by
+    // the clip's number) read into `into` (its loops replaced when the file has a list); keys it couldn't use added to
+    // skipped. Used for cage.json and for the cell's cell.json (its own animations' values)
+    void readClipValues(const vendetta_mods::Json &root, CageFile &into, std::vector<std::string> &skipped);
+
     // A "numbers" object read over the climb's numbers n (another file's: the cell's "climb"); the keys it couldn't use
     // added to skipped
     void applyClimbNumbers(const vendetta_mods::Json &numbers, ClimbNumbers &n, std::vector<std::string> &skipped);

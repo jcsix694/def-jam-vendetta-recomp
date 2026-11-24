@@ -803,6 +803,7 @@ namespace vendetta_animations
         ModClip *clip = nullptr;
         int moveClip = -1; // one of a new move's animations (vendetta_moves), its place in that list
         int cageNumber = -1; // one of the cage's clips, its number
+        bool cell = false;   // ... from the cell's folder in a cell match: its values are the cell's (cell.json)
     };
 
     // The mods' "new" animations the match's slots name (upper-case names in `wanted`), in load order; a name added again
@@ -915,6 +916,12 @@ namespace vendetta_animations
             // the cage's own values (rope bends, sounds, speeds, loops, the climb's numbers), read afresh each cage match
             vendetta_cage::readCageFile();
             track(vendetta_cage::cageFolder() / "cage.json");
+            if (g_builtCell)
+            {
+                // the cell's own animations' values, as cage.json's for the cage's
+                vendetta_cell::readClipValues();
+                track(vendetta_cell::cellFolder() / "cell.json");
+            }
         }
         if (g_builtCage)
             for (const std::filesystem::path &file : cageAndCellClipFiles(g_builtCell))
@@ -932,15 +939,22 @@ namespace vendetta_animations
                     continue;
                 }
                 track(file);
-                // its sounds from cage.json (the hang's for both its copies); none there = silent
+                // its sounds from cage.json (the hang's for both its copies), a cell's own clip's from cell.json (its
+                // folder's: those take the cage's of their number's place), and so a cage clip's the cell borrows with
+                // values of its own (cell.json's "borrowed with the cell's values": the cage's movement, the cell's
+                // sounds and moments); none there = silent. The cell's use the cage's custom sounds
+                const bool fromCell = g_builtCell && (file.parent_path() == vendetta_cell::cellFolder() / "animations" ||
+                                                      vendetta_cell::borrowedWithValues(vendetta_cage::clipKey(number)));
                 clip.hasSounds = true;
-                const vendetta_cage::CageFile &cage = vendetta_cage::cageFile();
+                const vendetta_cage::CageFile &cage = fromCell ? vendetta_cell::clipValues() : vendetta_cage::cageFile();
                 if (const auto sounds = cage.sounds.find(vendetta_cage::clipKey(number)); sounds != cage.sounds.end())
-                    clip.sounds = vendetta_clipsounds::readSounds(sounds->second, "the cage's cage.json, " + sounds->first,
+                    clip.sounds = vendetta_clipsounds::readSounds(sounds->second,
+                                                                  (fromCell ? "the cell's cell.json, " : "the cage's cage.json, ") + sounds->first,
                                                                   lastFrameOf(clip.bytes), &vendetta_cage::customSoundIds());
                 ModClip &kept = g_modClips[file] = std::move(clip);
                 NewClip item{stem, &kept};
                 item.cageNumber = static_cast<int>(number);
+                item.cell = fromCell;
                 added.push_back(item);
                 if (number == 0x3204u)
                 {
@@ -949,6 +963,7 @@ namespace vendetta_animations
                     ModClip &keptRope = g_modClips[std::filesystem::path(file.string() + " (on the top rope)")] = std::move(rope);
                     NewClip onRope{stem + " (on the top rope)", &keptRope};
                     onRope.cageNumber = static_cast<int>(vendetta_cage::kHangOnRopeClip);
+                    onRope.cell = fromCell;
                     added.push_back(onRope);
                 }
             }
@@ -987,14 +1002,17 @@ namespace vendetta_animations
                 // 16-18 the top / middle / bottom rope pulled to the right ankle, 19-21 to the left, ...). The hang's
                 // copy at the rope hold has its own rope bends and the hang's loop and speed
                 const uint32_t n = static_cast<uint32_t>(item.cageNumber);
-                const vendetta_cage::CageFile &cage = vendetta_cage::cageFile();
+                const vendetta_cage::CageFile &cage = item.cell ? vendetta_cell::clipValues() : vendetta_cage::cageFile();
                 const bool onRope = n == vendetta_cage::kHangOnRopeClip;
                 const std::string key = onRope ? std::string(vendetta_cage::kHangOnRopeKey) : vendetta_cage::clipKey(n);
                 const std::string clipOf = onRope ? vendetta_cage::clipKey(0x3204u) : key;
                 std::vector<vendetta_moves::PlainWindow> windows;
-                if (const auto bends = cage.ropeBends.find(key); bends != cage.ropeBends.end() && !g_builtCell)
+                // (a cell match: the cage's clips none, no ropes there; the cell's own and those it gives values of its
+                // own their moments but a rope's: the ring shakes, a screen shake, an extra hit)
+                if (const auto bends = cage.ropeBends.find(key); bends != cage.ropeBends.end() && (!g_builtCell || item.cell))
                     for (const vendetta_cage::CageWindow &w : bends->second)
-                        windows.push_back({w.from, w.to, w.what});
+                        if (!g_builtCell || w.what == 6u || w.what == 25u || w.what == 26u)
+                            windows.push_back({w.from, w.to, w.what});
                 uint32_t speed = 100u;
                 if (const auto s = cage.speeds.find(key); s != cage.speeds.end())
                     speed = s->second;

@@ -64,6 +64,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <set>
 #include <unordered_map>
 
 uint32_t vendetta_animations_cageClip(uint32_t number); // vendetta_animations.cpp: this match's clip id, 0 none
@@ -1177,6 +1178,43 @@ bool vendetta_cell::cellMatch(uint8_t *rdram)
 std::filesystem::path vendetta_cell::cellFolder() { return PS2Runtime::getIoPaths().elfDirectory / "standard" / "cell"; }
 
 const vendetta_cell::Numbers &vendetta_cell::numbers() { return vendetta_cell_walls::g_numbers; }
+
+namespace
+{
+    vendetta_cage::CageFile g_clipValues; // the cell's own animations' values (cell.json)
+    std::set<std::string> g_borrowedValues; // the cage's animations the cell gives its own values (cell.json)
+}
+
+void vendetta_cell::readClipValues()
+{
+    g_clipValues = vendetta_cage::CageFile{};
+    g_borrowedValues.clear();
+    const std::filesystem::path path = cellFolder() / "cell.json";
+    std::ifstream in(path, std::ios::binary);
+    if (!in)
+        return;
+    const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    vendetta_mods::Json root;
+    std::string why;
+    if (!vendetta_mods::parseJson(text, root, why) || !root.isObject())
+        return; // (its numbers' reading says what is wrong with it)
+    std::vector<std::string> skipped;
+    vendetta_cage::readClipValues(root, g_clipValues, skipped);
+    if (const vendetta_mods::Json *borrowed = root.find("borrowed with the cell's values"); borrowed && borrowed->isArray())
+        for (const vendetta_mods::Json &key : borrowed->items)
+            if (key.isString())
+                g_borrowedValues.insert(key.text);
+    for (const std::string &s : skipped)
+        std::cerr << "[cell] cell.json: " << s << " not used" << std::endl;
+    std::cerr << "[cell] cell.json: its animations' sounds for " << g_clipValues.sounds.size() << ", moments for "
+              << g_clipValues.ropeBends.size() << ", speeds for " << g_clipValues.speeds.size() << ", "
+              << g_clipValues.loops.size() << " looping; the cage's played with the cell's values: "
+              << g_borrowedValues.size() << std::endl;
+}
+
+const vendetta_cage::CageFile &vendetta_cell::clipValues() { return g_clipValues; }
+
+bool vendetta_cell::borrowedWithValues(const std::string &key) { return g_borrowedValues.count(key) != 0u; }
 
 std::vector<std::pair<float, float>> vendetta_cell::outline(int ringSides)
 {

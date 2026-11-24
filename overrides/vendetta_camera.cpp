@@ -42,10 +42,19 @@
 // settings program reads and writes; a change of that line while the game runs (the settings program) is used within a
 // second, from the next picture. VENDETTA_CAMERA set to something else than the file says (a test) keeps the file as it
 // is: a style chosen in the pause menu then lasts for that run only.
+//
+// Hell in a Cell with the fighters followed on different levels (one on the cell's roof or high on its wall, another
+// below: their points kSplitHeight or more apart in height): every style runs the port, the tilt is the style's level
+// one (the game's 12 degrees: from higher up the roof hides the strip behind the cell, from this low one there is seen
+// through the ring's ropes), the aim lower in the box (kSplitAim) and the range from its
+// farther corner with room (kSplitRoom): the camera looks across at both and frames them whole, the one up high not
+// squeezed at the top of the picture, the one below not under the HUD. Everyone on the roof is the game's own (the user: "keep
+// games").
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
 #include "vendetta_camera.h"
+#include "vendetta_cell.h"
 #include "vendetta_walls.h"
 #include "runtime/ps2_host_settings.h"
 
@@ -108,6 +117,11 @@ namespace vendetta_camera
     };
 
     Rig g_rig;
+    constexpr float kSplitHeight = 30.0f; // a cell match's followed points this far apart in height: on different levels
+    constexpr float kSplitAim = 0.36f;    // on different levels: the aim this far up the box (the game's half way), the
+                                          // one below clear of the HUD at the picture's bottom
+    constexpr float kSplitRoom = 1.3f;    // on different levels: the range the box's farther corner from the aim times
+                                          // this (the game's nearer corner), both well inside the picture
     constexpr uint32_t kPadRead = 0x132A50u;       // FUN_00132a50(fighter): the fighter's pad, once a frame
     constexpr uint32_t kMatchPadFlags = 0x22FDE4u; // u16: bit 6 = no pad reading
     PS2Runtime::RecompiledFunction g_originalPadRead = nullptr;
@@ -219,8 +233,19 @@ namespace vendetta_camera
                 points[count++] = p;
         }
 
-        // 3. the tilt
-        float tilt = nearRopes ? rig.tiltRopes : rig.tilt;
+        // 3. the tilt (a cell match with the fighters on different levels: the level one)
+        bool split = false;
+        if (count >= 2 && vendetta_cell::cellMatch(rdram))
+        {
+            float low = points[0].y, high = points[0].y;
+            for (int i = 1; i < count; ++i)
+            {
+                low = std::min(low, points[i].y);
+                high = std::max(high, points[i].y);
+            }
+            split = high - low >= kSplitHeight;
+        }
+        float tilt = nearRopes && !split ? rig.tiltRopes : rig.tilt;
         if (eased)
         {
             const float before = readF(rdram, kTilt);
@@ -230,7 +255,8 @@ namespace vendetta_camera
         const float tiltAbs = std::fabs(tilt);
 
         // 4. the aim
-        V3 aim{(lo.x + hi.x) * 0.5f, (lo.y + hi.y) * 0.5f, hi.z - (hi.z - lo.z) * 0.5f * (tiltAbs / 90.0f) * rig.aimForward};
+        V3 aim{(lo.x + hi.x) * 0.5f, split ? lo.y + (hi.y - lo.y) * kSplitAim : (lo.y + hi.y) * 0.5f,
+               hi.z - (hi.z - lo.z) * 0.5f * (tiltAbs / 90.0f) * rig.aimForward};
         if (eased)
         {
             const V3 before = toFrame({readF(rdram, kAim), readF(rdram, kAim + 4u), readF(rdram, kAim + 8u)});
@@ -241,8 +267,8 @@ namespace vendetta_camera
         // 5. the range and the distance
         const float reachHi = length({hi.x - aim.x, hi.y - aim.y, hi.z - aim.z});
         const float reachLo = length({lo.x - aim.x, lo.y - aim.y, lo.z - aim.z});
-        float reach = std::min(reachHi, reachLo);
-        reach = std::min(reach, rig.rangeMax);
+        float reach = split ? std::max(reachHi, reachLo) * kSplitRoom : std::min(reachHi, reachLo);
+        reach = std::min(reach, split ? rig.rangeMax * kSplitRoom : rig.rangeMax);
         reach = std::max(reach, (kind & 1u) != 0u ? rig.rangeMinTwo : rig.rangeMin);
         float range = readF(rdram, kRange);
         if (std::fabs(reach - range) >= rig.rangeDeadband)
@@ -423,6 +449,29 @@ namespace vendetta_camera
 
     void followFile(uint8_t *rdram);
 
+    /// A cell match with fighters on different levels (the port's own test, step 3, on every fighter still in it): the
+    /// default style runs the port then
+    bool cellLevelsSplit(uint8_t *rdram)
+    {
+        if (!vendetta_cell::cellMatch(rdram))
+            return false;
+        float low = 1e9f, high = -1e9f;
+        int count = 0;
+        for (uint32_t i = 0; i < 4u; ++i)
+        {
+            const uint32_t f = kFighters + i * kFighterStride;
+            if (static_cast<int32_t>(Ps2FastRead32(rdram, f + 0x30u)) == -1 || (Ps2FastRead8(rdram, f + 0x5BBu) & 0x10u) != 0u ||
+                vendetta_cage::waitingOutside(rdram, f))
+                continue;
+            const int32_t state = static_cast<int32_t>(Ps2FastRead32(rdram, f + 0x40u));
+            const float y = (state >= 0 && state < 3) || state == 8 ? readF(rdram, f + 0xD0u) + 10.0f : readF(rdram, f + 0x160u);
+            low = std::min(low, y);
+            high = std::max(high, y);
+            ++count;
+        }
+        return count >= 2 && high - low >= kSplitHeight;
+    }
+
     void replacement(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_fightCameraAt.store(nowMs());
@@ -448,8 +497,9 @@ namespace vendetta_camera
             return;
         }
         // the default style: the game's own camera (its routine as the last call: it returns to the caller itself),
-        // unless a cage match's team member waits outside or the arena's outside walls are moved (its limits)
-        if (g_ownCamera && !vendetta_cage::anyoneWaiting(rdram) && !vendetta_walls::moved())
+        // unless a cage match's team member waits outside, the arena's outside walls are moved (its limits) or a cell
+        // match's fighters are on different levels
+        if (g_ownCamera && !vendetta_cage::anyoneWaiting(rdram) && !vendetta_walls::moved() && !cellLevelsSplit(rdram))
         {
             g_original(rdram, ctx, runtime);
             return;

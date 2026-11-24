@@ -2,10 +2,12 @@
 // Copied into ps2xRuntime/src/runner/ by tools/sync_generated.py; edit this file in the repo's overrides/ folder.
 #pragma once
 
+#include "vendetta_cage_file.h"
 #include "vendetta_cage_rules.h"
 
 #include <cstdint>
 #include <filesystem>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -41,6 +43,16 @@ namespace vendetta_cell
     // The cell's outline round a ring of `ringSides` sides (6, or anything else the game's square): its corners (x, z)
     // in order round the middle, anticlockwise with x to the right and z up
     std::vector<std::pair<float, float>> outline(int ringSides);
+
+    // The cell's own animations' values (its folder's animations\*.bin: their sounds, moments, speeds, loops), from
+    // cell.json's "rope bends", "sounds", "speeds" and "loops" as cage.json has them for the cage's: read afresh by a cell
+    // match's load (vendetta_animations.cpp), none = silent, no moments, speed 100, no loop
+    void readClipValues();
+    const vendetta_cage::CageFile &clipValues();
+    // A cage animation the cell borrows (its movement the cage's) but plays with the cell's own values: its number's key
+    // ("323D") in cell.json's "borrowed with the cell's values" (its sounds, moments, speed and loop then cell.json's,
+    // none there = none)
+    bool borrowedWithValues(const std::string &key);
 
     // Each match's start (FUN_00119d70, before it runs): cell.json read, the walls made again at the first search
     void matchStarting(uint8_t *rdram);
