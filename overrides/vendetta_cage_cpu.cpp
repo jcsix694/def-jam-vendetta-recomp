@@ -45,6 +45,10 @@
 //   let through, vendetta_cell.cpp); an opponent climbing up, it waits; with none on the roof it waits a little (longer
 //   if it came up alone), walks to the roof's edge nearest its opponent (vendetta_cell::roofEdgePlace), the stick out
 //   through it and triangle: the climb down, holding down to the rope hold and letting go.
+// - An opponent shaking the door on its side of the wall: the game's thinker takes state 102 for a taunt (class 0xA)
+//   and mostly waits, circles or taunts back; after a moment (cell.json's "computer: seconds before going at its
+//   opponent shaking the door") the computer is started on the game's own actions at it: in the ring, 45 (out after
+//   it); on the floor, 10 / 11 (a weak / strong grab, each walking in) or 9 (a hard strike) when close.
 // - In state 102 (shaking the door or a climber) the brain presses nothing: those states make a computer's taps.
 // - Throws into the cage: the computer's lock-up (action 12) never presses triangle; its Irish whip is circle, pressed
 //   when its 18 pictures are up. FUN_00107410 (the brain's buttons copied to the fighter's pad words) is wrapped: for
@@ -532,6 +536,8 @@ namespace vendetta_cage_cpu
         bool shaking = false;     // going to shake a climber off the cell
         uint32_t climber = 0;
         float sinceShakeRoll = 0.0f, watching = 0.0f, watchLimit = -1.0f, pictures = 0.0f;
+        float doorWatch = 0.0f, doorWait = -1.0f; // an opponent shaking the door: watched so long, the moment to go
+        bool doorGoing = false;   // walking (our action 16, round the ring on the floor) to the door's shaker
         int told = -1;            // the last way said in the log
         // the roof (stage 5b-3)
         int climb = 0;            // kFollowUp / kClimbAlone: going to climb the cell; kClimbDown: off the roof
@@ -862,6 +868,90 @@ namespace vendetta_cage_cpu
         return true;
     }
 
+    // an opponent shaking the cell's door on this computer's side of the wall (nothing between them): after a moment,
+    // the game's own actions at it (45 out of the ring after it; on the floor 10 / 11 a grab, 9 a hard strike when close)
+    bool cellDoorPlan(uint8_t *rdram, uint32_t index, uint32_t f, uint32_t brain, CellCpu &c, float step, uint32_t state)
+    {
+        uint32_t shaker = 0;
+        float best = 1e30f;
+        const float x = readFloat(rdram, f + kHips), z = readFloat(rdram, f + kHips + 8u);
+        for (uint32_t j = 0; j < 4u; ++j)
+        {
+            const uint32_t o = fighterAt(j);
+            if (!opponents(rdram, f, o) || static_cast<int32_t>(Ps2FastRead32(rdram, o + kPlayer)) == -1 ||
+                !vendetta_cell::shakingDoor(rdram, o) || vendetta_cell::fighterSide(rdram, o) != vendetta_cell::fighterSide(rdram, f) ||
+                vendetta_cell::wayBlocked(rdram, f, o))
+                continue;
+            const float dx = readFloat(rdram, o + kHips) - x, dz = readFloat(rdram, o + kHips + 8u) - z;
+            if (dx * dx + dz * dz < best)
+                best = dx * dx + dz * dz, shaker = o;
+        }
+        const uint32_t action = Ps2FastRead32(rdram, brain + kAction);
+        if (!shaker || c.on || vendetta_cell::onRoof(rdram, f))
+        {
+            if (c.doorGoing && action == kOwnAction)
+                startAction(rdram, brain, f, 0u);
+            c.doorWatch = 0.0f, c.doorWait = -1.0f, c.doorGoing = false;
+            return false;
+        }
+        constexpr float kDoorClose = 9.0f; // from here the game's grab or strike (each walks the last of the way in)
+        auto goAt = [&](const char *how) {
+            const uint32_t n = best < 7.0f * 7.0f ? (roll(0.5f) ? 9u : 11u) : (roll(0.5f) ? 10u : 11u);
+            Ps2FastWrite32(rdram, f + kTarget, shaker);
+            startAction(rdram, brain, f, n);
+            c.doorGoing = false;
+            std::cerr << "[cell] cpu: player " << index << " goes at player " << indexOf(shaker) << " shaking the door (action "
+                      << n << ", " << how << ")" << std::endl;
+        };
+        if (c.doorGoing)
+        {
+            if (action != kOwnAction)
+                c.doorGoing = false; // something of the game's took over (a hit): the watch goes on below
+            else if (state != kStanding)
+                return true; // knocked about: the game's states, the walk kept
+            else if (best < kDoorClose * kDoorClose)
+            {
+                goAt("there");
+                return true;
+            }
+            else
+            {
+                Ps2FastWrite32(rdram, brain + kHeldOut,
+                               floorWalk(rdram, f, x, z, readFloat(rdram, shaker + kHips), readFloat(rdram, shaker + kHips + 8u)));
+                Ps2FastWrite32(rdram, brain + kPressedOut, 0u);
+                return true;
+            }
+        }
+        if (c.doorWait < 0.0f)
+            c.doorWait = pictureSeconds(vendetta_cell::numbers().cpuDoor, true), c.doorWatch = 0.0f;
+        c.doorWatch += step;
+        // only from the game's idle ones (the thinker, circling, walking, backing off, waiting, taunting): a grab or a
+        // strike under way, or going out after it, runs on
+        const bool idle = action == 0u || action == 1u || action == 2u || action == 3u || action == 4u || action == 5u ||
+                          action == 6u || action == 15u;
+        if (c.doorWatch < c.doorWait || state != kStanding || !idle)
+            return false;
+        const uint16_t place = Ps2FastRead16(rdram, f + kPlace);
+        if (place & kInRing)
+        {
+            Ps2FastWrite32(rdram, f + kTarget, shaker);
+            startAction(rdram, brain, f, 45u);
+            std::cerr << "[cell] cpu: player " << index << " goes out of the ring after player " << indexOf(shaker)
+                      << " shaking the door (after " << c.doorWatch / 60.0f << " s)" << std::endl;
+        }
+        else if (best < kDoorClose * kDoorClose)
+            goAt("close by");
+        else
+        {
+            Ps2FastWrite32(rdram, f + kTarget, shaker);
+            startAction(rdram, brain, f, kOwnAction);
+            c.doorGoing = true;
+            std::cerr << "[cell] cpu: player " << index << " walks over to player " << indexOf(shaker)
+                      << " shaking the door (after " << c.doorWatch / 60.0f << " s)" << std::endl;
+        }
+        return true;
+    }
+
     void cellPicture(uint8_t *rdram, uint32_t index)
     {
         const uint32_t f = fighterAt(index), brain = kBrains + kBrainBytes * index;
@@ -899,8 +989,10 @@ namespace vendetta_cage_cpu
         c.fight += step;
         if (cellRoofPlan(rdram, index, f, brain, c, step, state))
             return;
-        if (!c.on && Ps2FastRead32(rdram, brain + kAction) == kOwnAction)
+        if (!c.on && !c.doorGoing && Ps2FastRead32(rdram, brain + kAction) == kOwnAction)
             startAction(rdram, brain, f, 0u); // left from a climb (its state took over from our walk): the game's own again
+        if (cellDoorPlan(rdram, index, f, brain, c, step, state))
+            return;
         // an opponent on the cell's wall: the shake, by the cage's chances (a roll a second, the watch's most)
         float cx = 0.0f, cz = 0.0f, cnx = 0.0f, cnz = 1.0f;
         bool canShake = false;

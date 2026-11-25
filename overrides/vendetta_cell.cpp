@@ -147,7 +147,7 @@ namespace vendetta_cell_walls
     constexpr float kDoorBodyRoom = 3.0f; // a climber within this of the door's posts counts as over the door (its body
                                           // would hang over the doorway), and no climb starts there
     // the door's shake: state 102 in a cell match (the table's entry pointed at doorState), the cage's shake clips
-    constexpr uint32_t kStateTable = 0x27A400u, kShakeState = 102u, kStanding = 2u;
+    constexpr uint32_t kStateTable = 0x27A400u, kShakeState = 102u, kStanding = 2u, kLyingState = 22u;
     constexpr uint32_t kHookDoorState = 0x1DF7A4u; // the door's shake's state routine (no recompiled function covers it)
     constexpr uint32_t kEdgeCross = 0x13C098u;     // FUN_0013c098: state 2's check 2, cross at an edge
     constexpr uint32_t kGrabCheck = 0x13D158u;     // FUN_0013d158: state 2's check 10, the grab
@@ -490,6 +490,17 @@ namespace vendetta_cell_walls
         float stand = 0.0f, most = 0.0f;
     };
     SlamAir g_slamAir[4];
+
+    // The roof's panels: a fall through a broken one (marked when the panel breaks, started at the next picture's end:
+    // off the roof, into state 102, our fall below; landed, lying in the ring)
+    struct RoofFall
+    {
+        bool pending = false, on = false, slammed = false, landed = false;
+        bool lying = false; // landed and lying: its down count (+0x3F4, set by state 22's first step) raised once
+        float speed = 0.0f;
+        int pictures = 0;
+    };
+    RoofFall g_falls[4];
     void trackSlamAir(uint8_t *rdram, uint32_t f, uint32_t player)
     {
         SlamAir &s = g_slamAir[player & 3u];
@@ -863,6 +874,7 @@ namespace vendetta_cell_walls
     // moved toward its middle; a door shake a hit stopped is ended; then each fighter (but a shaker, placed by its own
     // state) is handed to vendetta_wallkeep with the cell's pieces on its side (the door's while it stands), which keeps
     // its hips and, while a move carries it, its limbs off them
+    void setState(uint8_t *rdram, uint32_t f, uint32_t state); // (below, with the door)
     void eachPicture(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
     {
         for (int i = 0; i < 4; ++i)
@@ -883,6 +895,50 @@ namespace vendetta_cell_walls
             }
             roofHold(rdram, f);
             trackSlamAir(rdram, f, player);
+            // VENDETTA_CELLTEST_FALL=<seconds> (tests): that long into the fight, the panel under the first fighter
+            // breaks as a slam would break it, and everyone on it falls through
+            if (i == 0)
+            {
+                static const int fallAt = []() { const char *v = std::getenv("VENDETTA_CELLTEST_FALL"); return v ? std::atoi(v) * 60 : -1; }();
+                static int pictures = 0;
+                if (fallAt > 0 && ++pictures == fallAt && g_onRoof[player])
+                {
+                    const int panel = vendetta_cage::cellPanelAt(x, z);
+                    std::cerr << "[cell] test: the panel under player " << player << " breaks (panel " << panel << ")" << std::endl;
+                    if (panel >= 0)
+                    {
+                        g_panelStage[panel] = 3;
+                        const uint32_t state = Ps2FastRead32(rdram, f + kState);
+                        vendetta_cell::panelBroke(rdram, panel, state == 38u || state == 42u || state == 18u ? f : 0u);
+                    }
+                }
+            }
+            if (g_falls[player].lying && Ps2FastRead32(rdram, f + kState) == kLyingState &&
+                Ps2FastRead32(rdram, f + 0x44u) > 0u)
+            {
+                // lying after a fall through the roof: state 22's first step worked the game's down time out into
+                // +0x3F4 (pictures, counting down; twice as fast while mashing); at least cell.json's fall's
+                g_falls[player].lying = false;
+                const float down = readFloat(rdram, f + 0x3F4u), least = g_numbers.panelFallDown * 60.0f;
+                if (down < least)
+                    writeFloat(rdram, f + 0x3F4u, least);
+                std::cerr << "[cell] panels: player " << player << " lies " << std::max(down, least) / 60.0f
+                          << " s after the fall (the game's down time " << down / 60.0f << " s)" << std::endl;
+            }
+            else if (g_falls[player].lying && Ps2FastRead32(rdram, f + kState) != kLyingState &&
+                     Ps2FastRead32(rdram, f + kState) != kShakeState)
+                g_falls[player].lying = false; // (up, or something else, before lying)
+            if (g_falls[player].pending)
+            {
+                // the fall starts: off the roof (its shadow and sounds the floor's again), into state 102 (our fall)
+                RoofFall &r = g_falls[player];
+                r.pending = false, r.on = true, r.landed = false, r.speed = 0.0f, r.pictures = 0;
+                g_onRoof[player] = false;
+                setState(rdram, f, kShakeState);
+                std::cerr << "[cell] panels: player " << player << " falls through the roof (state "
+                          << Ps2FastRead32(rdram, f + 0x4Cu) << ", " << (r.slammed ? "the one slammed" : "standing on it")
+                          << ")" << std::endl;
+            }
             if (g_trace)
             {
                 static uint32_t picture = 0u;
@@ -890,7 +946,8 @@ namespace vendetta_cell_walls
                     ++picture;
                 const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
                 std::cerr << "[celltrace] " << picture << " p" << player << " side " << side << " state "
-                          << Ps2FastRead32(rdram, f + kState) << "." << Ps2FastRead32(rdram, f + 0x44u) << " clip 0x"
+                          << Ps2FastRead32(rdram, f + kState) << "." << Ps2FastRead32(rdram, f + 0x44u) << " action "
+                          << Ps2FastRead32(rdram, 0x22BDE8u + 0x3C0u * static_cast<uint32_t>(i) + 0x0Cu) << " clip 0x"
                           << std::hex << Ps2FastRead32(rdram, f + 0xFCu) << std::dec << " frame "
                           << readFloat(rdram, f + 0x110u) << " hips " << x << " " << z << " anchor " << ax << " " << az
                           << " out " << outsideBy(x, z) << " edge " << (Ps2FastRead32(rdram, f + 0x764u) != 0u)
@@ -1089,12 +1146,89 @@ namespace vendetta_cell_walls
             g_grabCheck(rdram, ctx, runtime);
     }
 
+    // A fall through a broken panel, each picture in state 102: down by gravity (the climb's fall's: a body's real one
+    // times cage.json's "the fall into the ring, times gravity") from the roof to the ring's mat (10.5: the middle
+    // panels are all over the ring); the one slammed keeps its move's clip playing (the pose its slam left it in),
+    // anyone else the cage's falling pose (0x3241). Landed: cell.json's fall damage taken (never below its least), the
+    // size kept as the last hit (+0x40C: the time it stays down), in the ring; the one slammed lying at once on the side
+    // its move ends on (the playback ending +0x38C if a lying one, 51-78, else face up or down by +0x5B2 bit 0), anyone
+    // else the cage's landing (0x3242, flat, face up) and then lying face up (51).
+    constexpr uint32_t kLying = 0x16u, kEnding = 0x3ECu, kPlayEnding = 0x38Cu, kLastHit = 0x40Cu;
+    constexpr uint32_t kHealth = 0x3A8u, kFullHealth = 0x3ACu;
+    constexpr uint32_t kFallingClip = 0x3241u, kLandingClip = 0x3242u;
+    constexpr float kMatHeight = 10.5f;
+    void lieDown(uint8_t *rdram, uint32_t f, uint32_t ending)
+    {
+        Ps2FastWrite32(rdram, f + kEnding, ending);
+        const uint16_t b = static_cast<uint16_t>(Ps2FastRead16(rdram, f + 0x5B2u));
+        Ps2FastWrite16(rdram, f + 0x5B2u, static_cast<uint16_t>((ending & 1u) ? (b & ~1u) : (b | 1u)));
+        setState(rdram, f, kLying);
+    }
+    void roofFallState(uint8_t *rdram, R5900Context *ctx, uint32_t f, uint32_t player)
+    {
+        RoofFall &r = g_falls[player];
+        ++r.pictures;
+        if (r.landed)
+        {
+            if (readFloat(rdram, f + kRemaining) > 0.0f && r.pictures < 600)
+            {
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+            lieDown(rdram, f, 51u);
+            r = RoofFall();
+            r.lying = true;
+            finish(rdram, ctx, f, 0u);
+            return;
+        }
+        const float times = vendetta_cage::cageFile().numbers.fallGravity;
+        r.speed += 9.8f * (22.0f / 1.85f) / 3600.0f * (times > 0.0f ? times : 1.0f);
+        const float y = readFloat(rdram, f + kY);
+        if (y - r.speed > kMatHeight)
+        {
+            moveBy(rdram, f, 0.0f, -r.speed, 0.0f);
+            if (r.pictures == 1 && !r.slammed)
+                finish(rdram, ctx, f, kFallingClip, 2u);
+            else
+                ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        // landed on the mat
+        moveBy(rdram, f, 0.0f, kMatHeight - y, 0.0f);
+        Ps2FastWrite16(rdram, f + kPlace,
+                       static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) | kInRing));
+        const float full = readFloat(rdram, f + kFullHealth), health = readFloat(rdram, f + kHealth);
+        const float after = std::max(std::min(health, full * g_numbers.panelFallLeaves / 100.0f),
+                                     health - full * g_numbers.panelFallDamage / 100.0f);
+        writeFloat(rdram, f + kHealth, after);
+        writeFloat(rdram, f + kLastHit, health - after);
+        std::cerr << "[cell] panels: player " << player << " lands in the ring after " << r.pictures << " pictures, health "
+                  << health << " -> " << after << " (of " << full << ")" << std::endl;
+        if (r.slammed)
+        {
+            const uint32_t played = Ps2FastRead32(rdram, f + kPlayEnding);
+            const uint32_t ending = played >= 51u && played <= 78u ? played : (Ps2FastRead16(rdram, f + 0x5B2u) & 1u) ? 52u : 51u;
+            lieDown(rdram, f, ending);
+            r = RoofFall();
+            r.lying = true;
+            finish(rdram, ctx, f, 0u);
+            return;
+        }
+        r.landed = true, r.pictures = 0;
+        finish(rdram, ctx, f, kLandingClip, 0u);
+    }
+
     // state 102 in a cell match, each picture: the door's shake (the grab, shaking with the bar, letting go)
     void doorState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_runtime = runtime;
         const uint32_t fighter = getRegU32(ctx, 4);
         const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+        if (g_falls[player].on)
+        {
+            roofFallState(rdram, ctx, fighter, player);
+            return;
+        }
         if (vendetta_cage::cellClimbState(rdram, ctx, runtime))
             return; // a climber on the cell's wall, or shaking one off it
         DoorShake &s = g_shakes[player];
@@ -1375,11 +1509,15 @@ namespace vendetta_cell_walls
                                {"computer: a climb's chance a second, every opponent down and hurt", &g_numbers.cpuClimbHurt,
                                 0.0f, 1.0f},
                                {"computer: seconds before following its opponent up", &g_numbers.cpuFollow, 0.0f, 60.0f},
+                               {"computer: seconds before going at its opponent shaking the door", &g_numbers.cpuDoor, 0.0f, 60.0f},
                                {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
                                 0.0f, 60.0f},
                                {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f},
                                {"the roof's panels: slams a stage", &g_numbers.panelSlams, 1.0f, 100.0f},
-                               {"the roof's panels: clear air under a body slammed", &g_numbers.panelAir, 0.0f, 100.0f}};
+                               {"the roof's panels: clear air under a body slammed", &g_numbers.panelAir, 0.0f, 100.0f},
+                               {"the roof's panels: a fall through, damage", &g_numbers.panelFallDamage, 0.0f, 100.0f},
+                               {"the roof's panels: a fall through leaves at least", &g_numbers.panelFallLeaves, 0.0f, 100.0f},
+                               {"the roof's panels: a fall through, seconds down", &g_numbers.panelFallDown, 0.0f, 60.0f}};
         if (const vendetta_mods::Json *numbers = root.find("numbers"); numbers && numbers->isObject())
             for (const auto &[key, value] : numbers->members)
             {
@@ -1527,6 +1665,7 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     std::fill(std::begin(g_panelStage), std::end(g_panelStage), 0);
     std::fill(std::begin(g_panelHits), std::end(g_panelHits), 0);
     std::fill(std::begin(g_slamAir), std::end(g_slamAir), SlamAir());
+    std::fill(std::begin(g_falls), std::end(g_falls), RoofFall());
     if (const char *v = std::getenv("VENDETTA_CELLTEST_PANELS"))
     {
         int q = 0;
@@ -1555,6 +1694,33 @@ int vendetta_cell::damagePanel(int panel, int &hits)
         g_panelHits[panel] = 0, ++g_panelStage[panel];
     hits = g_panelHits[panel];
     return g_panelStage[panel];
+}
+
+void vendetta_cell::panelBroke(uint8_t *rdram, int panel, uint32_t slammed)
+{
+    using namespace vendetta_cell_walls;
+    for (int i = 0; i < 4; ++i)
+    {
+        const uint32_t f = fighterAt(i);
+        if (!present(rdram, f))
+            continue;
+        const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+        if (!g_onRoof[player] || g_falls[player].on)
+            continue;
+        if (f != slammed && vendetta_cage::cellPanelAt(readFloat(rdram, f + kHips), readFloat(rdram, f + kHips + 8u)) != panel)
+            continue;
+        g_falls[player].pending = true;
+        g_falls[player].slammed = f == slammed;
+        std::cerr << "[cell] panels: panel " << panel << " broke under player " << player << (f == slammed ? " (slammed)" : "")
+                  << std::endl;
+    }
+}
+
+bool vendetta_cell::shakingDoor(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    return on(rdram) && fighter && g_shakes[Ps2FastRead32(rdram, fighter + kPlayer) & 3u].on &&
+           Ps2FastRead32(rdram, fighter + kState) == kShakeState;
 }
 
 float vendetta_cell::slamAir(uint8_t *rdram, uint32_t fighter)

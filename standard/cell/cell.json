@@ -12,8 +12,12 @@
     "computer: seconds before following its opponent up": 1,
     "computer: seconds on the roof before climbing down after its opponent": 1.5,
     "computer: seconds alone on the roof before climbing down": 10,
+    "computer: seconds before going at its opponent shaking the door": 1,
     "the roof's panels: slams a stage": 2,
-    "the roof's panels: clear air under a body slammed": 3.6
+    "the roof's panels: clear air under a body slammed": 3.6,
+    "the roof's panels: a fall through, damage": 25,
+    "the roof's panels: a fall through leaves at least": 5,
+    "the roof's panels: a fall through, seconds down": 4
   },
   "climb": {
     "steps to the top hold": 4,

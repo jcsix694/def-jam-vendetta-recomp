@@ -32,11 +32,18 @@ namespace vendetta_cell
         float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
         float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
         float cpuAlone = 10.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
+        float cpuDoor = 1.0f;        // "computer: seconds before going at its opponent shaking the door": half to one and
+                                     // a half of it (the game's own thinker takes the shaker for one taunting and waits)
         // the roof's panels that break (vendetta_cage_sounds.cpp weighs each slam)
         float panelSlams = 2.0f;     // "the roof's panels: slams a stage": slams that count to put a panel a stage on
         float panelAir = 3.6f;       // "the roof's panels: clear air under a body slammed": the most clear air under the
                                      // body slammed (its lowest body point, the pelvis at standing height or above) during
                                      // the move, at least this for the slam to count (a lift, not a hit and a fall)
+        float panelFallDamage = 25.0f; // "the roof's panels: a fall through, damage": of full health, in 100ths
+        float panelFallLeaves = 5.0f;  // "the roof's panels: a fall through leaves at least": of full health, in 100ths
+                                       // (the fall never finishes anyone by itself)
+        float panelFallDown = 4.0f;    // "the roof's panels: a fall through, seconds down": the least time lying after it
+                                       // (the game's own down time is short for a fighter with health left)
     };
 
     // This match is Hell in a Cell (the rule word's kRuleCell, vendetta_cage.h)
@@ -101,6 +108,8 @@ namespace vendetta_cell
     // The roof (stage 5b): a fighter standing on the cell's top (it stood up there, vendetta_cage_climb.cpp); the game
     // sees it on the floor, its height held at roofHeight(), its walls the roof's edge only
     bool onRoof(uint8_t *rdram, uint32_t fighter);
+    // shaking the cell's door (state 102, the door's shake)
+    bool shakingDoor(uint8_t *rdram, uint32_t fighter);
     // The silhouettes of those on the roof this picture (kept from the game's shadow pass instead of the floor's shadow
     // picture): x, y of three corners a triangle, in the shadow picture's pixels (0 to 256)
     const std::vector<float> &roofSilhouettes();
@@ -114,6 +123,9 @@ namespace vendetta_cell
     // The most clear air under a fighter's body during the move it is receiving now (its lowest body point over the
     // floor, while its pelvis is at standing height or above): 0 when it isn't receiving a move on the roof
     float slamAir(uint8_t *rdram, uint32_t fighter);
+    // A panel broke under a slam (vendetta_cage_sounds.cpp): everyone on the roof over it falls through into the ring
+    // (`slammed` the one the slam landed: it keeps its move's pose as it drops; anyone else the cage's falling pose)
+    void panelBroke(uint8_t *rdram, int panel, uint32_t slammed);
     void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
     float roofHeight();
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that

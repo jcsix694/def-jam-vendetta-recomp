@@ -369,7 +369,10 @@ namespace vendetta_cage_sounds
                                                                                             (hits ? ", " + std::to_string(hits) + " slam toward the next" : std::string()))
                       << std::endl;
         if (stage == 3 && hits == 0)
+        {
             startRoof(rdram, player, vendetta_cell::roofSounds().panelBreaks, 1.0f, 1.0, false, "a panel breaking");
+            vendetta_cell::panelBroke(rdram, panel, fighter); // everyone on it falls through
+        }
     }
 
     // a clip's sound event of a fighter on the cell's roof, from the router: true when answered here
