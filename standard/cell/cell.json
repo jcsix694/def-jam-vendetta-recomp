@@ -164,5 +164,17 @@
     "3239",
     "323D",
     "3242"
-  ]
+  ],
+  "roof sounds": {
+    "on top of a step": [
+      "CAGE TAP"
+    ],
+    "on top of a stomp": [
+      "CAGE TAP"
+    ],
+    "in place of a slam": [
+      "CAGE THROW 1",
+      "CAGE TAP"
+    ]
+  }
 }

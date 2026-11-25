@@ -20,14 +20,37 @@
 // Both taken when it starts. The pause as the game's own sounds: FUN_001c0650(1) (the pause) fades the game's sound
 // levels to nothing in 250 ms and FUN_001c0650(0) (the resume) back in 250 ms, the sounds playing on unheard (the song
 // isn't stopped either); so ours fade out and back the same, playing on.
-// VENDETTA_CAGESOUNDLOG=1: each recording read, each one started (its level and place), the pause's fades; =2 also
-// every clip event the game runs (player, id, frame, play).
+// The cell's roof (Hell in a Cell; cell.json's "roof sounds", vendetta_cell::roofSounds): a clip's sound event of a
+// fighter on the roof is answered here too, before the game's router FUN_001c44a0 queues it (it calls this dispatcher
+// first, from 0x1C44D8, the event in its $s1; the floor it queues with is the clip owner's word 0x1E30F70 + p x 0x174
+// + 0x18, remade every picture by FUN_001c5f08: 1 the mat in the ring, else the arena's concrete or dirt):
+// - the footstep 0x09 and the stomp 0x05: the floor word set to the mat's (1) and the game's own queued as ever, the
+//   roof's "on top of a step" / "on top of a stomp" recordings started with it; a step's recordings as loud as the
+//   game's mat step at that value against its most common (400), the game's own curve;
+// - the running step 0x1F: the game plays about 48 of 100 by a draw inside its sound engine, unseen from here, so the
+//   draw is made here: drawn, the game's walking step 0x09 (the same takes and curve, always played) queued in its
+//   place through a copy of the event (the router reads the id and value from $s1 after this call) with the roof's
+//   step recordings; not drawn, neither;
+// - with three or four fighters the router queues no steps at all, so none here either;
+// - the impact on the floor 0x06, body on the mat 0x38, heavy fall 0x07: the game's not played (answered 1), the
+//   roof's "in place of a slam" recordings started together; the heavy impact (0x06 value 3) twice, to the left at a
+//   drawn pitch and to the right lower (3396), as the game plays its own (pan -8000 / +8000 in its engine; the share
+//   of a side here, 8000 of 32768, is a reading, not measured);
+// - each start a little higher or lower at random within the game's own spread for that sound (4096 = as recorded);
+// - an event the game would drop (the first-time flag 0x10000000 with the fighter's restart count 0x1E34218[p] above
+//   0) is left to the game.
+// The clip owner's place decides (vendetta_cell::onRoof: from standing up on the roof until climbing off it): the
+// roof, the wall and the floor are apart, so both fighters of a move are on the same level.
+// VENDETTA_CAGESOUNDLOG=1: each recording read, each one started (its level and place), the pause's fades, each roof
+// sound; =2 also every clip event the game runs (player, id, frame, play).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
 #include "vendetta_cage_file.h"
+#include "vendetta_cell.h"
 #include "vendetta_clipsounds.h"
 #include "vendetta_mixer.h"
+#include "vendetta_store.h"
 #include "vendetta_voicelines.h"
 
 #include <algorithm>
@@ -39,6 +62,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -54,6 +78,17 @@ namespace vendetta_cage_sounds
     constexpr uint32_t kEffectsGroup = 0x1E31540u; // + 8 the effects' level now
     constexpr uint32_t kEffectsTable = 0x1E31650u; // its 33 levels; the last the loudest
     constexpr uint32_t kFighters = 0x22FE08u, kFighterBytes = 0xCD8u, kHips = 0x15Cu;
+    // the cell's roof: the router FUN_001c44a0 and what it reads
+    constexpr uint32_t kRouterReturn = 0x1C44E0u; // after its call of the dispatcher
+    constexpr uint32_t kAudioBlocks = 0x1E30F70u, kAudioBlockBytes = 0x174u, kFloorWord = 0x18u; // 1 the mat
+    constexpr uint32_t kFighterCount = 0x29AB10u; // steps queued only below 3
+    constexpr uint32_t kRestarts = 0x1E34218u;    // a fighter's restart count: a first-time event only at 0
+    constexpr uint32_t kFirstTime = 0x10000000u;
+    constexpr uint32_t kStep = 0x09u, kRunningStep = 0x1Fu, kStomp = 0x05u, kImpact = 0x06u, kHeavyFall = 0x07u,
+                       kBodyOnMat = 0x38u;
+    constexpr float kRunningStepHeard = 0.48f;       // the running step's own gate in the sound engine: 48 of 100
+    constexpr float kHeavySide = 8000.0f / 32768.0f; // the heavy impact's two copies, each this far to a side
+    uint32_t g_eventCopy = 0;                        // 16 bytes of guest memory: a running step made a step
 
     struct Recording
     {
@@ -64,7 +99,8 @@ namespace vendetta_cage_sounds
     struct Playing
     {
         std::shared_ptr<const Recording> sound;
-        size_t at = 0;
+        double at = 0.0;
+        double step = 1.0;               // its pitch: 1 as recorded
         float left = 1.0f, right = 1.0f; // its volume, the effects level and its place
     };
 
@@ -134,11 +170,15 @@ namespace vendetta_cage_sounds
         for (Playing &p : g_playing)
         {
             const std::vector<int16_t> &pcm = p.sound->pcm;
+            const double end = static_cast<double>(pcm.size());
             float gain = gainFrom;
-            for (size_t i = 0; i < frameCount && p.at < pcm.size(); ++i, ++p.at)
+            for (size_t i = 0; i < frameCount && p.at < end; ++i, p.at += p.step)
             {
                 gain = gain < target ? std::min(target, gain + kPauseStep) : std::max(target, gain - kPauseStep);
-                const float v = pcm[p.at] * gain;
+                // between two samples, a straight line (exactly the samples when the step is 1)
+                const size_t a = static_cast<size_t>(p.at), b = std::min(a + 1, pcm.size() - 1);
+                const float t = static_cast<float>(p.at - static_cast<double>(a));
+                const float v = (pcm[a] + (pcm[b] - pcm[a]) * t) * gain;
                 frames[i * 2] = static_cast<int16_t>(std::clamp(frames[i * 2] + v * p.left, -32768.0f, 32767.0f));
                 frames[i * 2 + 1] = static_cast<int16_t>(std::clamp(frames[i * 2 + 1] + v * p.right, -32768.0f, 32767.0f));
             }
@@ -147,8 +187,152 @@ namespace vendetta_cage_sounds
             g_pauseGain = g_pauseGain < target ? std::min(target, g_pauseGain + kPauseStep)
                                                : std::max(target, g_pauseGain - kPauseStep);
         g_playing.erase(std::remove_if(g_playing.begin(), g_playing.end(),
-                                       [](const Playing &p) { return p.at >= p.sound->pcm.size(); }),
+                                       [](const Playing &p) { return p.at >= static_cast<double>(p.sound->pcm.size()); }),
                         g_playing.end());
+    }
+
+    // the game's own sound-effects level now, over its loudest (0 to 1)
+    float effectsLevel(uint8_t *rdram)
+    {
+        float level = 0.0f;
+        const uint32_t levelBits = Ps2FastRead32(rdram, kEffectsGroup + 8u);
+        std::memcpy(&level, &levelBits, 4);
+        const float top = static_cast<float>(static_cast<int32_t>(Ps2FastRead32(rdram, kEffectsTable + 4u * 32u)));
+        return top > 0.0f ? std::clamp(level / top, 0.0f, 1.0f) : 1.0f;
+    }
+    // where a player's wrestler is across the screen: -1 the left edge, 1 the right
+    float wrestlerPan(uint8_t *rdram, uint32_t player)
+    {
+        float pan = 0.0f;
+        if (player < 4u)
+        {
+            const uint32_t f = kFighters + kFighterBytes * player;
+            auto at = [&](uint32_t o) { float v; const uint32_t b = Ps2FastRead32(rdram, f + kHips + o); std::memcpy(&v, &b, 4); return v; };
+            if (!vendetta_cage::screenPan(at(0u), at(4u), at(8u), pan))
+                pan = 0.0f;
+        }
+        return pan;
+    }
+    // a recording started (under the lock): `gain` its whole volume, `pan` its place, `step` its pitch
+    Playing start(const std::shared_ptr<const Recording> &sound, float gain, float pan, double step)
+    {
+        Playing p{sound, 0.0, step, gain * std::min(1.0f, 1.0f - pan), gain * std::min(1.0f, 1.0f + pan)};
+        g_playing.push_back(p);
+        return p;
+    }
+
+    // the game's mat step's loudness by its value (the middle of each value's spread, read from its sound engine), the
+    // step's recordings played as loud as it is against the most common step (400)
+    float stepLoudness(uint32_t value)
+    {
+        static constexpr float kValues[] = {100, 200, 250, 300, 335, 400, 500, 670, 1000};
+        static constexpr float kLoud[] = {7858, 8428, 8737, 9111, 9312, 9807, 10492, 11554, 13525};
+        constexpr float kAt400 = 9807.0f;
+        const float v = std::clamp(static_cast<float>(value), kValues[0], kValues[8]);
+        for (int i = 0; i < 8; ++i)
+            if (v <= kValues[i + 1])
+                return (kLoud[i] + (kLoud[i + 1] - kLoud[i]) * (v - kValues[i]) / (kValues[i + 1] - kValues[i])) / kAt400;
+        return kLoud[8] / kAt400;
+    }
+    std::mt19937 &draws()
+    {
+        static std::mt19937 g(std::random_device{}());
+        return g;
+    }
+    // a pitch drawn within the game's own spread for that sound (4096 = as recorded)
+    double pitch(float lo, float hi) { return std::uniform_real_distribution<double>(lo, hi)(draws()) / 4096.0; }
+
+    // the recordings named, started together for a player at one pitch (a heavy impact twice, to the sides)
+    void startRoof(uint8_t *rdram, uint32_t player, const std::vector<std::string> &names, float loudness, double step,
+                   bool twice, const char *what)
+    {
+        const float gain = loudness * effectsLevel(rdram);
+        const float pan = wrestlerPan(rdram, player);
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (const std::string &name : names)
+        {
+            const auto id = g_ids.find(name);
+            if (id == g_ids.end() || id->second >= g_recordings.size())
+                continue;
+            const std::shared_ptr<const Recording> &sound = g_recordings[id->second];
+            if (twice)
+            {
+                // the game's heavy impact: one copy at its drawn pitch to the left, one lower (3396) to the right
+                start(sound, gain * sound->volume, std::clamp(pan - kHeavySide, -1.0f, 1.0f), step);
+                start(sound, gain * sound->volume, std::clamp(pan + kHeavySide, -1.0f, 1.0f), 3396.0 / 4096.0);
+            }
+            else
+                start(sound, gain * sound->volume, pan, step);
+            if (logOn())
+                std::cerr << "[cell] roof sound: " << name << " (player " << player << ", " << what << ", loudness "
+                          << loudness << ", pitch " << step << (twice ? ", twice to the sides" : "") << ", across " << pan
+                          << ")" << std::endl;
+        }
+    }
+
+    // a clip's sound event of a fighter on the cell's roof, from the router: true when answered here
+    bool roofSound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t player = getRegU32(ctx, 4);
+        if (player >= 4u || getRegU32(ctx, 6) == 0u || !vendetta_cell::cellMatch(rdram))
+            return false;
+        const uint32_t event = getRegU32(ctx, 5);
+        const uint32_t word = Ps2FastRead32(rdram, event + 4u), id = word & ~kFirstTime;
+        if (id != kStep && id != kRunningStep && id != kStomp && id != kImpact && id != kHeavyFall && id != kBodyOnMat)
+            return false;
+        if (!vendetta_cell::onRoof(rdram, kFighters + kFighterBytes * player))
+            return false;
+        if ((word & kFirstTime) != 0u && static_cast<int32_t>(Ps2FastRead32(rdram, kRestarts + 4u * player)) > 0)
+            return false; // the game drops it
+        const vendetta_cell::RoofSounds &roof = vendetta_cell::roofSounds();
+        if (!roof.given)
+            return false;
+        const uint32_t value = Ps2FastRead32(rdram, event + 8u);
+        if (id == kStep || id == kRunningStep || id == kStomp)
+        {
+            if (id != kStomp && static_cast<int32_t>(Ps2FastRead32(rdram, kFighterCount)) >= 3)
+                return false; // the game queues no steps with three or four fighters
+            if (id == kRunningStep)
+            {
+                if (std::uniform_real_distribution<float>(0.0f, 1.0f)(draws()) >= kRunningStepHeard)
+                {
+                    if (logOn())
+                        std::cerr << "[cell] roof sound: player " << player << "'s running step not drawn: none" << std::endl;
+                    SET_GPR_U64(ctx, 2, 1u);
+                    ctx->pc = getRegU32(ctx, 31);
+                    return true;
+                }
+                if (!g_eventCopy)
+                    g_eventCopy = vendetta_store::allocate(vendetta_store::Area::Boot, 16u, "the roof's running step");
+                if (!g_eventCopy)
+                    return false;
+                for (uint32_t o = 0; o < 16u; o += 4u)
+                    Ps2FastWrite32(rdram, g_eventCopy + o, Ps2FastRead32(rdram, event + o));
+                Ps2FastWrite32(rdram, g_eventCopy + 4u, kStep);
+                SET_GPR_U64(ctx, 17, g_eventCopy); // the router's $s1: it reads the walking step from the copy
+            }
+            Ps2FastWrite32(rdram, kAudioBlocks + kAudioBlockBytes * player + kFloorWord, 1u); // the mat's
+            if (id == kStomp)
+                startRoof(rdram, player, roof.onStomp, 1.0f, pitch(3700.0f, 4350.0f), false, "on a stomp");
+            else
+                startRoof(rdram, player, roof.onStep, stepLoudness(value), pitch(3600.0f, 4500.0f), false,
+                          id == kStep ? "on a step" : "on a running step");
+            g_original(rdram, ctx, runtime); // the game's own, queued by the router with the mat's floor
+            return true;
+        }
+        if (roof.slam.empty())
+            return false;
+        const bool heavy = id == kImpact && value >= 3u;
+        const double step = id == kImpact ? (heavy ? pitch(3600.0f, 4400.0f) : pitch(3714.0f, 4340.0f))
+                                          : pitch(3600.0f, 4500.0f);
+        const char *what = id == kImpact ? (heavy ? "in place of a heavy impact"
+                                                  : value == 2u ? "in place of a medium impact" : "in place of a light impact")
+                           : id == kBodyOnMat ? "in place of body on the mat"
+                                              : "in place of a heavy fall";
+        startRoof(rdram, player, roof.slam, 1.0f, step, heavy, what);
+        SET_GPR_U64(ctx, 2, 1u); // the game's own not played
+        ctx->pc = getRegU32(ctx, 31);
+        return true;
     }
 
     // FUN_001c3e18: the cage's event ours; any other the game's
@@ -161,6 +345,8 @@ namespace vendetta_cage_sounds
             std::cerr << "[cage] event: player " << getRegU32(ctx, 4) << " id 0x" << std::hex << Ps2FastRead32(rdram, event + 4u)
                       << std::dec << " frame " << static_cast<int16_t>(Ps2FastRead16(rdram, event)) << " play "
                       << getRegU32(ctx, 6) << std::endl;
+        if (getRegU32(ctx, 31) == kRouterReturn && roofSound(rdram, ctx, runtime))
+            return;
         if ((Ps2FastRead32(rdram, event + 4u) & ~0x10000000u) != vendetta_clipsounds::kCustomSound)
         {
             g_original(rdram, ctx, runtime);
@@ -169,27 +355,12 @@ namespace vendetta_cage_sounds
         if (getRegU32(ctx, 6) != 0u)
         {
             const uint32_t number = Ps2FastRead32(rdram, event + 8u), player = getRegU32(ctx, 4);
-            // the game's own effects level, over its loudest
-            float level = 0.0f, top = 0.0f;
-            const uint32_t levelBits = Ps2FastRead32(rdram, kEffectsGroup + 8u);
-            std::memcpy(&level, &levelBits, 4);
-            top = static_cast<float>(static_cast<int32_t>(Ps2FastRead32(rdram, kEffectsTable + 4u * 32u)));
-            const float effects = top > 0.0f ? std::clamp(level / top, 0.0f, 1.0f) : 1.0f;
-            // where its wrestler is across the screen
-            float pan = 0.0f;
-            if (player < 4u)
-            {
-                const uint32_t f = kFighters + kFighterBytes * player;
-                auto at = [&](uint32_t o) { float v; const uint32_t b = Ps2FastRead32(rdram, f + kHips + o); std::memcpy(&v, &b, 4); return v; };
-                if (!vendetta_cage::screenPan(at(0u), at(4u), at(8u), pan))
-                    pan = 0.0f;
-            }
+            const float effects = effectsLevel(rdram);    // the game's own effects level, over its loudest
+            const float pan = wrestlerPan(rdram, player); // where its wrestler is across the screen
             std::lock_guard<std::mutex> lock(g_lock);
             if (number < g_recordings.size())
             {
-                const float gain = g_recordings[number]->volume * effects;
-                Playing p{g_recordings[number], 0, gain * std::min(1.0f, 1.0f - pan), gain * std::min(1.0f, 1.0f + pan)};
-                g_playing.push_back(p);
+                const Playing p = start(g_recordings[number], g_recordings[number]->volume * effects, pan, 1.0);
                 if (logOn())
                     std::cerr << "[cage] sound: " << g_recordings[number]->name << " (player " << player << ", frame "
                               << static_cast<int16_t>(Ps2FastRead16(rdram, event)) << ", effects " << effects << ", across "

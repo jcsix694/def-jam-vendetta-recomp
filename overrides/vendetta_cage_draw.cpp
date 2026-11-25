@@ -88,6 +88,8 @@ namespace vendetta_cage_draw
         bool upright = false; // an upright tube: fades as the camera comes near it, as the game's ring posts
         bool door = false;    // part of the door's leaf: turned about the hinges as the door swings
         bool roof = false;    // part of a cell's roof: no side of its own, faded as the camera rises to it
+        int8_t panel = -1;    // part of one of the roof's panels that break (the file's version 5): which, and at
+        int8_t stage = 0;     // which stage it is drawn (0 whole, 1 and 2 damaged, 3 broken)
         bool broken = false;  // part of a cell's broken door: drawn instead of the leaf once the door is broken
         float cx = 0.0f, cz = 0.0f;
     };
@@ -212,6 +214,8 @@ namespace vendetta_cage_draw
         bool hasDoor = false;      // the file marks a door: its leaf's pieces, and on the floor plan the hinges' line
         float hinge[2] = {}, latch[2] = {}; // (x, z) and the leaf's other end when shut
         float doorTop = 0.0f;               // the leaf's highest point (a cell's doorway: the frame's top over it)
+        int panels = 0;                     // the roof's panels that break, and each one's box (x, z) when whole
+        float panelBox[8][4] = {};          // x from, to, z from, to
     };
     Model g_models[2];     // 0 the square, 1 six sides
     Model g_cellModels[2]; // a cell's: the same
@@ -232,7 +236,9 @@ namespace vendetta_cage_draw
     // a .vcage file: "VCAG", the version (1 to 3), the pictures {name[32], width, height, flags (1 see-through), RGBA
     // (alpha 0-128)}, the polygons {picture, n, n x (x, y, z, s, t)}; version 2 then has the door: how many of the
     // polygons are its leaf, their numbers, and the hinges' and the latch's (x, z); version 3 then the roof: how many of
-    // the polygons are a cell's roof, their numbers; version 4 then the broken door: how many polygons, their numbers
+    // the polygons are a cell's roof, their numbers; version 4 then the broken door: how many polygons, their numbers;
+    // version 5 then the roof's panels that break: how many, then per panel its four stages (whole, damage 1, damage 2,
+    // broken), each how many polygons and their numbers (a panel's polygons drawn only at the stage it is at)
     bool readModel(const std::filesystem::path &path, Model &m, uint32_t firstId)
     {
         std::ifstream in(path, std::ios::binary);
@@ -246,7 +252,7 @@ namespace vendetta_cage_draw
         char magic[4] = {};
         in.read(magic, 4);
         const uint32_t version = std::memcmp(magic, "VCAG", 4) == 0 ? u32() : 0u;
-        if (version < 1u || version > 4u)
+        if (version < 1u || version > 5u)
             return false;
         const uint32_t images = u32();
         if (images == 0u || images > 8u)
@@ -346,6 +352,38 @@ namespace vendetta_cage_draw
             for (size_t k = 0; k < m.pieces.size(); ++k)
                 m.pieces[k].broken = broken[pieceOf[k]] != 0;
         }
+        if (version >= 5u && in)
+        {
+            const uint32_t panels = u32();
+            if (!in || panels > 8u)
+                return false;
+            std::vector<int8_t> panelOf(polys, -1), stageOf(polys, 0);
+            for (uint32_t q = 0; q < panels; ++q)
+                for (int8_t s = 0; s < 4; ++s)
+                {
+                    const uint32_t count = u32();
+                    if (!in || count > polys)
+                        return false;
+                    for (uint32_t i = 0; i < count; ++i)
+                        if (const uint32_t n = u32(); n < polys)
+                            panelOf[n] = static_cast<int8_t>(q), stageOf[n] = s;
+                }
+            m.panels = static_cast<int>(panels);
+            for (int q = 0; q < m.panels; ++q)
+                m.panelBox[q][0] = m.panelBox[q][2] = 1e9f, m.panelBox[q][1] = m.panelBox[q][3] = -1e9f;
+            for (size_t k = 0; k < m.pieces.size(); ++k)
+            {
+                Piece &piece = m.pieces[k];
+                piece.panel = panelOf[pieceOf[k]], piece.stage = stageOf[pieceOf[k]];
+                if (piece.panel >= 0 && piece.stage == 0)
+                    for (int i = 0; i < piece.n; ++i)
+                    {
+                        float *b = m.panelBox[piece.panel];
+                        b[0] = std::min(b[0], piece.p[i].x), b[1] = std::max(b[1], piece.p[i].x);
+                        b[2] = std::min(b[2], piece.p[i].z), b[3] = std::max(b[3], piece.p[i].z);
+                    }
+            }
+        }
         m.ok = static_cast<bool>(in);
         return m.ok;
     }
@@ -366,13 +404,15 @@ namespace vendetta_cage_draw
             const std::filesystem::path path = folder / (cell ? cellNames[i] : cageNames[i]);
             if (readModel(path, m, (cell ? 0x52000030u : 0x52000010u) + 0x10u * i))
             {
-                size_t roof = 0, broken = 0;
+                size_t roof = 0, broken = 0, staged = 0;
                 for (const Piece &p : m.pieces)
-                    roof += p.roof ? 1u : 0u, broken += p.broken ? 1u : 0u;
+                    roof += p.roof ? 1u : 0u, broken += p.broken ? 1u : 0u, staged += p.panel >= 0 ? 1u : 0u;
                 std::cerr << (cell ? "[cell] the cell's" : "[cage] the cage's") << " model for " << (i ? "six sides" : "the square")
                           << ": " << m.images.size() << " pictures, " << m.pieces.size() << " pieces"
                           << (m.hasDoor ? ", a door" : ", no door marked")
-                          << (cell ? ", " + std::to_string(roof) + " of the roof, " + std::to_string(broken) + " of the broken door"
+                          << (cell ? ", " + std::to_string(roof) + " of the roof, " + std::to_string(broken) +
+                                         " of the broken door, " + std::to_string(m.panels) + " panels that break (" +
+                                         std::to_string(staged) + " pieces in their stages)"
                                    : std::string())
                           << " (" << path.string() << ")"
                           << std::endl;
@@ -753,6 +793,139 @@ namespace vendetta_cage_draw
         ++g_polygons;
     }
 
+    // A fighter on the cell's roof casts its shadow there (the user's choice: across the whole top, as the floor's). The
+    // silhouettes kept from the game's shadow pass (vendetta_cell::roofSilhouettes: triangles in the shadow picture's
+    // pixels, this picture's box) are filled into a 256 x 256 mask (2 x 2 samples a pixel: alpha 0 to 128), a host image
+    // of the graphics card renderer made again each picture (bound at the shadow picture's address, 0x2C00, for this
+    // draw only: the picture there itself is a render target, which the super-sampling renderer samples from its own
+    // copy, not from what is sent into its memory), then laid over the roof's outline just above its top as the floor
+    // lays the game's: colour 0, alpha 48, (Cs - Cd) x As + Cd, clamped both ways, linear, a place's spot in the picture the world
+    // times the shadow camera 0x2580A0 times the box's projection 0x2580E0 (FUN_001a2930 leaves it so). Not written to
+    // depth; under the fighters (drawn before), over the roof.
+    constexpr float kRoofShadowLift = 0.25f; // over the roof's top (its joints 0.2 over the height)
+    constexpr uint32_t kShadowCamera = 0x2580A0u, kShadowBox = 0x2580E0u, kShadowPictureTbp = 0x2C00u;
+    constexpr int kMask = 256;
+    constexpr uint32_t kRoofShadowImage = 0x52000060u; // after the cage's (0x52000010 on) and the cell's (0x52000030 on)
+    void roofShadow(uint8_t *rdram, Packet &packet)
+    {
+        // VENDETTA_CELLTEST_ROOFSHADOW (tests): =full the whole mask red, over the whole roof (the layer and the image);
+        // =red the shadows themselves red and strong (where they fall); in either, with VENDETTA_CELLLOG the first mask is saved
+        // as roof-shadow-mask.ppm in the current folder
+        static const int test = []() {
+            const char *v = std::getenv("VENDETTA_CELLTEST_ROOFSHADOW");
+            return !v ? 0 : std::strcmp(v, "full") == 0 ? 1 : std::strcmp(v, "red") == 0 ? 2 : 0;
+        }();
+        const bool full = test == 1, red = test == 2;
+        const std::vector<float> &tris = vendetta_cell::roofSilhouettes();
+        if (tris.size() < 6u && !full)
+            return;
+        GSGpuRenderer *renderer = gpu();
+        if (!renderer)
+            return;
+        // the mask: each pixel's four samples (a grid twice as fine) inside any triangle, filled a row of samples at a
+        // time between the triangle's edges
+        constexpr int kSamples = 2 * kMask;
+        static std::vector<uint8_t> grid;
+        grid.assign(static_cast<size_t>(kSamples) * kSamples, 0u);
+        for (size_t i = 0; i + 6u <= tris.size(); i += 6)
+        {
+            const float px[3] = {2.0f * tris[i], 2.0f * tris[i + 2], 2.0f * tris[i + 4]};
+            const float py[3] = {2.0f * tris[i + 1], 2.0f * tris[i + 3], 2.0f * tris[i + 5]};
+            const int ya = std::max(0, static_cast<int>(std::ceil(std::min({py[0], py[1], py[2]}) - 0.5f)));
+            const int yb = std::min(kSamples - 1, static_cast<int>(std::floor(std::max({py[0], py[1], py[2]}) - 0.5f)));
+            for (int sy = ya; sy <= yb; ++sy)
+            {
+                const float yc = sy + 0.5f;
+                float lo = 1e30f, hi = -1e30f;
+                for (int k = 0; k < 3; ++k)
+                {
+                    const int m = (k + 1) % 3;
+                    if ((py[k] <= yc && py[m] > yc) || (py[m] <= yc && py[k] > yc))
+                    {
+                        const float x = px[k] + (yc - py[k]) * (px[m] - px[k]) / (py[m] - py[k]);
+                        lo = std::min(lo, x), hi = std::max(hi, x);
+                    }
+                }
+                if (lo > hi)
+                    continue;
+                const int xs = std::max(0, static_cast<int>(std::ceil(lo - 0.5f)));
+                const int xe = std::min(kSamples - 1, static_cast<int>(std::floor(hi - 0.5f)));
+                if (xe >= xs)
+                    std::memset(grid.data() + static_cast<size_t>(sy) * kSamples + xs, 1, static_cast<size_t>(xe - xs + 1));
+            }
+        }
+        static std::vector<uint8_t> hits;
+        hits.resize(static_cast<size_t>(kMask) * kMask);
+        for (int y = 0; y < kMask; ++y)
+            for (int x = 0; x < kMask; ++x)
+            {
+                const uint8_t *s = grid.data() + static_cast<size_t>(2 * y) * kSamples + 2 * x;
+                hits[static_cast<size_t>(y) * kMask + x] = uint8_t(s[0] + s[1] + s[kSamples] + s[kSamples + 1]);
+            }
+        // the mask as a host image: black, alpha a quarter of 128 a sample inside
+        std::vector<uint32_t> rgba(hits.size());
+        for (size_t i = 0; i < hits.size(); ++i)
+        {
+            const uint32_t n = full ? 4u : hits[i]; // samples inside, 0 to 4
+            rgba[i] = ((n * 32u) << 24) | (full || red ? 0x00FFFFFFu : 0u);
+        }
+        static bool saved = false;
+        if (!saved && test != 0 && !tris.empty() && std::getenv("VENDETTA_CELLLOG"))
+        {
+            saved = true;
+            std::ofstream out("roof-shadow-mask.ppm", std::ios::binary);
+            out << "P5\n" << kMask << " " << kMask << "\n255\n";
+            for (uint32_t px : rgba)
+                out.put(static_cast<char>(std::min(255u, (px >> 24) * 2u)));
+        }
+        renderer->setHostImage(kRoofShadowImage, kMask, kMask, std::move(rgba));
+        packet.ad(0x71u, 0x3FFFu);                                                        // made now
+        packet.ad(0x71u, uint64_t(kShadowPictureTbp) | (uint64_t(kRoofShadowImage) << 32)); // bound at 0x2C00
+        // the layer
+        float a[16], e[16];
+        for (int i = 0; i < 16; ++i)
+            a[i] = readF(rdram, kShadowCamera + 4u * i), e[i] = readF(rdram, kShadowBox + 4u * i);
+        const std::vector<std::pair<float, float>> corners = vendetta_cell::outline(g_sides);
+        Piece piece;
+        piece.n = static_cast<int>(std::min<size_t>(corners.size(), 8u));
+        piece.roof = true;
+        const float y = vendetta_cell::roofHeight() + kRoofShadowLift;
+        for (int i = 0; i < piece.n; ++i)
+        {
+            const float x = corners[i].first, z = corners[i].second;
+            float q[4], r[4];
+            for (int j = 0; j < 4; ++j)
+                q[j] = ((x * a[j] + y * a[4 + j]) + z * a[8 + j]) + a[12 + j];
+            for (int j = 0; j < 4; ++j)
+                r[j] = ((q[0] * e[j] + q[1] * e[4 + j]) + q[2] * e[8 + j]) + q[3] * e[12 + j];
+            const float w = r[3] != 0.0f ? r[3] : 1.0f;
+            piece.p[i] = Point{x, y, z, r[0] / w, r[1] / w};
+        }
+        if (piece.n < 3)
+            return;
+        constexpr uint64_t kShadowPicture = uint64_t(kShadowPictureTbp) | (4ull << 14) | (8ull << 26) | (8ull << 30) |
+                                            (1ull << 34); // TEX0: TBW 4, PSMCT32, 256 x 256, TCC, MODULATE
+        packet.ad(0x4Fu, 0x1'00000080ull); // ZBUF_2: not written
+        packet.ad(0x09u, 5ull);            // CLAMP_2: clamped both ways, as the floor's
+        packet.ad(0x15u, 0x60ull);         // TEX1_2: linear
+        packet.ad(0x07u, kShadowPicture);  // TEX0_2
+        const float black[3] = {full || red ? 128.0f : 0.0f, 0.0f, 0.0f};
+        polygon(packet, piece, black, full ? 96 : red ? 128 : 48);
+        packet.ad(0x71u, uint64_t(kShadowPictureTbp)); // unbound: the game's own picture there again
+        packet.ad(0x09u, 0ull);                         // CLAMP_2: repeat, as this draw had it
+        static int told = 0;
+        if (told < 3 && std::getenv("VENDETTA_CELLLOG"))
+        {
+            ++told;
+            float lo = 1e9f, hi = -1e9f;
+            for (size_t i = 0; i < tris.size(); ++i)
+                lo = std::min(lo, tris[i]), hi = std::max(hi, tris[i]);
+            std::cerr << "[cell] the roof's shadow: " << tris.size() / 6u << " triangles, in the picture from " << lo
+                      << " to " << hi << "; the roof's corners at (" << piece.p[0].s << ", " << piece.p[0].t << ")"
+                      << std::endl;
+        }
+    }
+
     void draw(uint8_t *rdram)
     {
         if (!drawnMatch(rdram) || !g_haveMatrix || !gpu())
@@ -849,7 +1022,8 @@ namespace vendetta_cage_draw
                     {
                         const Piece &p = g_pieces[i];
                         if (p.image != static_cast<int>(im) || (alphas[i] < kSolid) != nearPass || alphas[i] <= 0 ||
-                            (p.broken && !g_doorBroken) || (p.door && g_doorBroken))
+                            (p.broken && !g_doorBroken) || (p.door && g_doorBroken) ||
+                            (p.panel >= 0 && p.stage != vendetta_cell::panelStage(p.panel)))
                             continue;
                         if (!bound)
                         {
@@ -875,6 +1049,8 @@ namespace vendetta_cage_draw
                     }
                 }
             }
+        if (g_cell)
+            roofShadow(rdram, packet); // the shadows of those on the roof, on it
         // the state as the ring left it (both contexts' ZBUF not written, TEST off, ALPHA 0x44), the pictures unbound
         packet.ad(0x4Fu, 0x1'00000080ull);
         packet.ad(0x48u, 0ull);

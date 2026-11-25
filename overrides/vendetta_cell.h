@@ -53,6 +53,17 @@ namespace vendetta_cell
     // ("323D") in cell.json's "borrowed with the cell's values" (its sounds, moments, speed and loop then cell.json's,
     // none there = none)
     bool borrowedWithValues(const std::string &key);
+    // The roof's own sounds (cell.json's "roof sounds", read with the rest by readClipValues): the cage's recordings
+    // (cage.json's "custom sounds") by name, played for a fighter on the cell's roof (vendetta_cage_sounds.cpp):
+    // "on top of a step" with the game's footstep and running step (the mat's), "on top of a stomp" with the game's
+    // stomp (the mat's), "in place of a slam" for the impact on the floor, body on the mat and heavy fall (the game's
+    // not played). A list left out or empty: the game's own sound only (for the steps and the stomp the mat's).
+    struct RoofSounds
+    {
+        std::vector<std::string> onStep, onStomp, slam;
+        bool given = false; // the file has "roof sounds"
+    };
+    const RoofSounds &roofSounds();
 
     // Each match's start (FUN_00119d70, before it runs): cell.json read, the walls made again at the first search
     void matchStarting(uint8_t *rdram);
@@ -85,6 +96,12 @@ namespace vendetta_cell
     // The roof (stage 5b): a fighter standing on the cell's top (it stood up there, vendetta_cage_climb.cpp); the game
     // sees it on the floor, its height held at roofHeight(), its walls the roof's edge only
     bool onRoof(uint8_t *rdram, uint32_t fighter);
+    // The silhouettes of those on the roof this picture (kept from the game's shadow pass instead of the floor's shadow
+    // picture): x, y of three corners a triangle, in the shadow picture's pixels (0 to 256)
+    const std::vector<float> &roofSilhouettes();
+    // The roof's panels that break (the cell's model, version 5: four middle panels, each in four stages): the stage a
+    // panel is at this match, 0 whole, 1 and 2 damaged, 3 broken (the cell's draw shows that stage's polygons)
+    int panelStage(int panel);
     void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
     float roofHeight();
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that

@@ -57,6 +57,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <cctype>
 #include <cmath>
 #include <cstdlib>
 #include <cstdio>
@@ -64,6 +65,7 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <map>
 #include <set>
 #include <unordered_map>
 
@@ -465,18 +467,196 @@ namespace vendetta_cell_walls
         g_settlePlaceOriginal(rdram, ctx, runtime);
     }
     // FUN_001b2230(slot): a fighter's silhouette into the shadow picture the floor and the mat are drawn with (the match's
-    // picture, 0x11A1D4, each fighter in turn): one on the roof casts none down there (the user: "I dont think the
-    // shadow should appear on teh floor if they are on top of the cell")
-    PS2Runtime::RecompiledFunction g_silhouette = nullptr;
+    // picture, 0x11A1D4, each fighter in turn). One on the roof casts none down there (the user: "I dont think the
+    // shadow should appear on teh floor if they are on top of the cell") but its own on the roof (the user's choice:
+    // across the whole top, as the floor's): the game builds its silhouette as ever (the shadow body's bones posed into
+    // the shadow picture's pixels: FUN_001ba208, the box and the shadow camera of this picture), but in the send's
+    // place (FUN_001ba298, from 0x1B22D4) its triangles are read here and kept, nothing sent; the cell's draw lays them
+    // on the roof (vendetta_cage_draw.cpp).
+    PS2Runtime::RecompiledFunction g_silhouette = nullptr, g_shadowSend = nullptr;
+    constexpr uint32_t kShadowSend = 0x1BA298u, kShadowSendFromSilhouette = 0x1B22D4u;
+    bool g_captureNext = false;     // the next shadow send is a roof fighter's
+    uint32_t g_lastSilhouette = 4u; // the last slot's silhouette (a lower one starts a new picture)
+    int g_panelStage[8] = {}; // the roof's panels that break: each one's stage (0 whole, 1 and 2 damaged, 3 broken)
+    std::vector<float> g_roofTriangles; // this picture's: x, y of three corners each, in the shadow picture's pixels
     void silhouette(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t slot = getRegU32(ctx, 4);
-        if (slot < 4u && g_on && g_onRoof[Ps2FastRead32(rdram, kFighters + kFighterSize * slot + kPlayer) & 3u])
+        if (slot <= g_lastSilhouette)
+            g_roofTriangles.clear(); // a new picture's silhouettes
+        g_lastSilhouette = slot;
+        g_captureNext = slot < 4u && g_on && g_onRoof[Ps2FastRead32(rdram, kFighters + kFighterSize * slot + kPlayer) & 3u];
+        g_silhouette(rdram, ctx, runtime);
+    }
+
+    // The shadow body's stream read as the shadow kernel (MPG #23 / #24) reads it: the stream at the part + its first
+    // word (VIF: BASE, OFFSET, NOP, the setup UNPACK at VU 0x39, MSCALF, then per batch an UNPACK with flg at 0 and
+    // MSCALF 5); each bone with a segment s >= 0 gives VU rows 0x3D + 4 s its + 0x150 (FUN_001ba298's copy). A batch:
+    // row 0 {1-bone vertices, 2-bone vertices, strips, loose | 0x8000}; a 1-bone vertex one row [x y z palette address],
+    // a 2-bone one [x y z 1][address A, weight A, address B, weight B]; p = rows x (x y z 1) (2 bones: each weighted,
+    // added), the place p.xy / p.w (the picture's pixels, offset 1920); then the strips (a count and the vertices' VU
+    // addresses) and the loose triangles (three addresses each).
+    float realAt(const uint8_t *p) { float f; std::memcpy(&f, p, 4); return f; }
+    uint32_t wordAt(const uint8_t *p) { uint32_t w; std::memcpy(&w, p, 4); return w; }
+    bool readShadowBody(uint8_t *rdram, uint32_t part)
+    {
+        const uint8_t *p = rdram + (part & PS2_RAM_MASK);
+        const uint32_t bytes = wordAt(p + 4), bones = wordAt(p + 8);
+        const uint8_t *stream = p + (wordAt(p) & ~3u);
+        if (bytes == 0u || bytes > 0x40000u || bones > 64u)
+            return false;
+        // the palette: VU address -> its 4 rows
+        std::unordered_map<uint32_t, const float *> palette;
+        for (uint32_t b = 0; b < bones; ++b)
         {
+            const uint8_t *bone = p + 0x10u + 0x190u * b;
+            const int32_t seg = static_cast<int32_t>(wordAt(bone + 8));
+            if (seg >= 0)
+                palette[0x3Du + 4u * static_cast<uint32_t>(seg)] = reinterpret_cast<const float *>(bone + 0x150);
+        }
+        auto xform = [](const float *m, const float v[4], float r[4]) {
+            for (int j = 0; j < 4; ++j)
+                r[j] = ((v[0] * m[j] + v[1] * m[4 + j]) + v[2] * m[8 + j]) + v[3] * m[12 + j];
+        };
+        uint32_t at = 0, base = 0, offset = 0, dbf = 0;
+        bool pending = false;
+        uint32_t batchAt = 0, batchRows = 0;
+        std::vector<float> place; // per batch row: x, y (a vertex's at its first row)
+        while (at + 4u <= bytes)
+        {
+            const uint32_t w = wordAt(stream + at);
+            const uint32_t imm = w & 0xFFFFu, num = (w >> 16) & 0xFFu, cmd = (w >> 24) & 0x7Fu;
+            at += 4;
+            if (cmd == 0x00u || cmd == 0x10u || cmd == 0x11u || cmd == 0x13u)
+                continue;
+            if (cmd == 0x03u)
+                base = imm;
+            else if (cmd == 0x02u)
+                offset = imm, dbf = 0;
+            else if (cmd == 0x14u || cmd == 0x15u || cmd == 0x17u)
+            {
+                if (pending)
+                {
+                    pending = false;
+                    const uint32_t top = base + (dbf ? offset : 0u);
+                    const uint8_t *rows = stream + batchAt;
+                    const uint32_t one = wordAt(rows) & 0xFFFFu, two = wordAt(rows + 4) & 0xFFFFu;
+                    const uint32_t strips = wordAt(rows + 8) & 0xFFFFu, loose = wordAt(rows + 12) & 0x7FFFu;
+                    const uint32_t vertexRows = one + 2u * two;
+                    if (1u + vertexRows > batchRows)
+                        return false;
+                    place.assign(2u * batchRows, 0.0f);
+                    uint32_t row = 1;
+                    for (uint32_t v = 0; v < one + two; ++v)
+                    {
+                        const uint8_t *r = rows + 16u * row;
+                        float pos[4] = {realAt(r), realAt(r + 4), realAt(r + 8), 1.0f}, q[4];
+                        if (v < one)
+                        {
+                            const auto m = palette.find(wordAt(r + 12) & 0xFFFFu);
+                            if (m == palette.end())
+                                return false;
+                            xform(m->second, pos, q);
+                            row += 1;
+                        }
+                        else
+                        {
+                            const uint8_t *wr = r + 16;
+                            const auto a = palette.find(wordAt(wr) & 0xFFFFu), b = palette.find(wordAt(wr + 8) & 0xFFFFu);
+                            if (a == palette.end() || b == palette.end())
+                                return false;
+                            float qa[4], qb[4];
+                            xform(a->second, pos, qa);
+                            xform(b->second, pos, qb);
+                            for (int c = 0; c < 4; ++c)
+                                q[c] = qa[c] * realAt(wr + 4) + qb[c] * realAt(wr + 12);
+                            row += 2;
+                        }
+                        const uint32_t first = row - (v < one ? 1u : 2u);
+                        const float wq = q[3] != 0.0f ? q[3] : 1.0f;
+                        place[2u * first] = q[0] / wq - 1920.0f;
+                        place[2u * first + 1u] = q[1] / wq - 1920.0f;
+                    }
+                    const uint32_t words = (batchRows - 1u - vertexRows) * 4u;
+                    const uint8_t *idx = rows + 16u * (1u + vertexRows);
+                    uint32_t k = 0;
+                    auto corner = [&](uint32_t address, float &x, float &y) {
+                        const uint32_t r = (address & 0xFFFFu) - top;
+                        if (r < 1u || r >= batchRows)
+                            return false;
+                        x = place[2u * r], y = place[2u * r + 1u];
+                        return true;
+                    };
+                    auto keep = [&](const float c[6]) { g_roofTriangles.insert(g_roofTriangles.end(), c, c + 6); };
+                    for (uint32_t s = 0; s < strips; ++s)
+                    {
+                        if (k >= words)
+                            return false;
+                        const uint32_t count = wordAt(idx + 4u * k++);
+                        if (k + count > words || count < 3u)
+                            return false;
+                        float c[6];
+                        for (uint32_t j = 0; j < count; ++j)
+                        {
+                            c[0] = c[2], c[1] = c[3], c[2] = c[4], c[3] = c[5];
+                            if (!corner(wordAt(idx + 4u * (k + j)), c[4], c[5]))
+                                return false;
+                            if (j >= 2u)
+                                keep(c);
+                        }
+                        k += count;
+                    }
+                    if (k + 3u * loose > words)
+                        return false;
+                    for (uint32_t t = 0; t < loose; ++t)
+                    {
+                        float c[6];
+                        for (int j = 0; j < 3; ++j)
+                            if (!corner(wordAt(idx + 4u * (k + 3u * t + j)), c[2 * j], c[2 * j + 1]))
+                                return false;
+                        keep(c);
+                    }
+                }
+                dbf ^= 1u;
+            }
+            else if (cmd >= 0x60u)
+            {
+                const uint32_t vn = (cmd >> 2) & 3u, vl = cmd & 3u, rows = num ? num : 256u;
+                if (vn != 3u || vl != 0u)
+                    return false; // V4-32 only
+                if ((imm >> 15) & 1u)
+                {
+                    if ((imm & 0x3FFu) != 0u)
+                        return false;
+                    batchAt = at, batchRows = rows, pending = true;
+                }
+                at += rows * 16u;
+            }
+            else
+                return false;
+        }
+        return true;
+    }
+
+    // FUN_001ba298(shadow body): its bones' rows into its stream, then the stream to the shadow kernel; a roof
+    // fighter's (from its silhouette, 0x1B22D4): read and kept instead, nothing sent
+    void shadowSend(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        if (g_captureNext && getRegU32(ctx, 31) == kShadowSendFromSilhouette)
+        {
+            g_captureNext = false;
+            const size_t before = g_roofTriangles.size();
+            if (!readShadowBody(rdram, getRegU32(ctx, 4)))
+            {
+                g_roofTriangles.resize(before);
+                static int told = 0;
+                if (told++ < 3)
+                    std::cerr << "[cell] the roof's shadow: a silhouette this reader doesn't know: none" << std::endl;
+            }
             ctx->pc = getRegU32(ctx, 31);
             return;
         }
-        g_silhouette(rdram, ctx, runtime);
+        g_shadowSend(rdram, ctx, runtime);
     }
     // FUN_0013bf18, state 2's check: climbing a turnbuckle: never from the roof
     void turnbuckleStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -1183,12 +1363,40 @@ namespace
 {
     vendetta_cage::CageFile g_clipValues; // the cell's own animations' values (cell.json)
     std::set<std::string> g_borrowedValues; // the cage's animations the cell gives its own values (cell.json)
+    vendetta_cell::RoofSounds g_roofSounds;  // cell.json's "roof sounds"
+
+    // a list of the cage's recordings by name (names as cage.json's "custom sounds" keeps them: in capitals)
+    void readNames(const vendetta_mods::Json &root, const char *key, std::vector<std::string> &names,
+                   std::vector<std::string> &skipped)
+    {
+        const vendetta_mods::Json *list = root.find(key);
+        if (!list)
+            return;
+        if (!list->isArray())
+        {
+            skipped.push_back(std::string("\"roof sounds\" \"") + key + "\" (not a list)");
+            return;
+        }
+        for (const vendetta_mods::Json &name : list->items)
+        {
+            if (!name.isString() || name.text.empty())
+            {
+                skipped.push_back(std::string("\"roof sounds\" \"") + key + "\": an entry that is not a name");
+                continue;
+            }
+            std::string upper = name.text;
+            for (char &c : upper)
+                c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+            names.push_back(upper);
+        }
+    }
 }
 
 void vendetta_cell::readClipValues()
 {
     g_clipValues = vendetta_cage::CageFile{};
     g_borrowedValues.clear();
+    g_roofSounds = RoofSounds{};
     const std::filesystem::path path = cellFolder() / "cell.json";
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -1204,13 +1412,34 @@ void vendetta_cell::readClipValues()
         for (const vendetta_mods::Json &key : borrowed->items)
             if (key.isString())
                 g_borrowedValues.insert(key.text);
+    if (const vendetta_mods::Json *roof = root.find("roof sounds"))
+    {
+        if (roof->isObject())
+        {
+            g_roofSounds.given = true;
+            readNames(*roof, "on top of a step", g_roofSounds.onStep, skipped);
+            readNames(*roof, "on top of a stomp", g_roofSounds.onStomp, skipped);
+            readNames(*roof, "in place of a slam", g_roofSounds.slam, skipped);
+        }
+        else
+            skipped.push_back("\"roof sounds\" (not an object)");
+    }
+    // a name the cage's recordings lack: said once here, never played
+    const std::map<std::string, uint32_t> &recorded = vendetta_cage::customSoundIds();
+    for (const std::vector<std::string> *list : {&g_roofSounds.onStep, &g_roofSounds.onStomp, &g_roofSounds.slam})
+        for (const std::string &name : *list)
+            if (recorded.find(name) == recorded.end())
+                skipped.push_back("\"roof sounds\": \"" + name + "\" (no such recording in cage.json's \"custom sounds\")");
     for (const std::string &s : skipped)
         std::cerr << "[cell] cell.json: " << s << " not used" << std::endl;
     std::cerr << "[cell] cell.json: its animations' sounds for " << g_clipValues.sounds.size() << ", moments for "
               << g_clipValues.ropeBends.size() << ", speeds for " << g_clipValues.speeds.size() << ", "
               << g_clipValues.loops.size() << " looping; the cage's played with the cell's values: "
-              << g_borrowedValues.size() << std::endl;
+              << g_borrowedValues.size() << "; the roof's sounds: " << g_roofSounds.onStep.size() << " on a step, "
+              << g_roofSounds.onStomp.size() << " on a stomp, " << g_roofSounds.slam.size() << " for a slam" << std::endl;
 }
+
+const vendetta_cell::RoofSounds &vendetta_cell::roofSounds() { return g_roofSounds; }
 
 const vendetta_cage::CageFile &vendetta_cell::clipValues() { return g_clipValues; }
 
@@ -1239,8 +1468,25 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     for (DoorShake &d : g_shakes)
         d = DoorShake();
     vendetta_cage::cellDoorBroken(false);
+    // the roof's panels: whole at every match's start; VENDETTA_CELLTEST_PANELS=<a>,<b>,<c>,<d> (tests): each panel at
+    // that stage from the start (0 whole, 1 and 2 damaged, 3 broken)
+    std::fill(std::begin(g_panelStage), std::end(g_panelStage), 0);
+    if (const char *v = std::getenv("VENDETTA_CELLTEST_PANELS"))
+    {
+        int q = 0;
+        for (const char *c = v; *c && q < 8; ++c)
+            if (*c >= '0' && *c <= '3')
+                g_panelStage[q++] = *c - '0';
+        std::cerr << "[cell] test: the roof's panels at stages " << v << std::endl;
+    }
     if (cellMatch(rdram))
         readFile();
+}
+
+int vendetta_cell::panelStage(int panel)
+{
+    using namespace vendetta_cell_walls;
+    return panel >= 0 && panel < 8 ? g_panelStage[panel] : 0;
 }
 
 void vendetta_cell::stateTableForMatch(uint8_t *rdram)
@@ -1576,11 +1822,14 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     return CpuWay::Wait; // the door shut, seen from outside: it is broken only from inside
 }
 
+const std::vector<float> &vendetta_cell::roofSilhouettes() { return vendetta_cell_walls::g_roofTriangles; }
+
 bool vendetta_cell::onRoof(uint8_t *rdram, uint32_t fighter)
 {
     using namespace vendetta_cell_walls;
     return on(rdram) && g_onRoof[Ps2FastRead32(rdram, fighter + kPlayer) & 3u];
 }
+
 
 void vendetta_cell::setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt)
 {
@@ -1732,6 +1981,7 @@ void installVendettaCell(PS2Runtime &runtime)
                           {kSettlePlace, &g_settlePlaceOriginal, settlePlace, "FUN_00132830"},
                           {kTurnbuckleStart, &g_turnbuckleStart, turnbuckleStart, "FUN_0013bf18"},
                           {0x1B2230u, &g_silhouette, silhouette, "FUN_001b2230"},
+                          {kShadowSend, &g_shadowSend, shadowSend, "FUN_001ba298"},
                           {kReceivers, &g_receivers, receivers, "FUN_001288c8"},
                           {kReach, &g_reach, reach, "FUN_00101d28"},
                           {kGrabPair, &g_grabPair, grabPair, "FUN_0011db38"},
