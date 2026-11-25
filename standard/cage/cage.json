@@ -507,6 +507,10 @@
     ],
     "3218": [
       {
+        "frame": 47,
+        "sound": "CAGE TAP"
+      },
+      {
         "frame": 37,
         "sound": "Footstep",
         "value": 400
@@ -560,6 +564,10 @@
         "frame": 70,
         "sound": "Controller vibration",
         "value": 2
+      },
+      {
+        "frame": 70,
+        "sound": "CAGE TAP"
       },
       {
         "frame": 105,
