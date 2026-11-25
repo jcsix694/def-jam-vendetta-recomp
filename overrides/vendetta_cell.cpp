@@ -478,6 +478,38 @@ namespace vendetta_cell_walls
     bool g_captureNext = false;     // the next shadow send is a roof fighter's
     uint32_t g_lastSilhouette = 4u; // the last slot's silhouette (a lower one starts a new picture)
     int g_panelStage[8] = {}; // the roof's panels that break: each one's stage (0 whole, 1 and 2 damaged, 3 broken)
+    int g_panelHits[8] = {};  // and the slams against it toward its next stage
+
+    // The roof's panels: while a fighter on the roof receives a move (state 38 a grapple's, 42 a running grab's, 18 a
+    // running attack's), the most clear air under its body: its lowest body point (+0x150 + 12k, 20 points) over its
+    // floor (+0xD0), counted while its pelvis (point 0) is at standing height or above (the move's first picture, at
+    // most 8.6: a fall backward lifts the feet a moment too, with the pelvis dropping). Started afresh with each move.
+    struct SlamAir
+    {
+        uint32_t state = 0;
+        float stand = 0.0f, most = 0.0f;
+    };
+    SlamAir g_slamAir[4];
+    void trackSlamAir(uint8_t *rdram, uint32_t f, uint32_t player)
+    {
+        SlamAir &s = g_slamAir[player & 3u];
+        const uint32_t state = Ps2FastRead32(rdram, f + kState);
+        if ((state != 38u && state != 42u && state != 18u) || !g_onRoof[player & 3u])
+        {
+            s = SlamAir();
+            return;
+        }
+        const float floor = readFloat(rdram, f + kY);
+        const float pelvis = readFloat(rdram, f + 0x150u + 4u) - floor;
+        if (s.state != state)
+            s = SlamAir{state, std::min(pelvis, 8.6f), 0.0f};
+        if (pelvis < s.stand)
+            return;
+        float lowest = 1e9f;
+        for (uint32_t k = 0; k < 20u; ++k)
+            lowest = std::min(lowest, readFloat(rdram, f + 0x150u + 12u * k + 4u) - floor);
+        s.most = std::max(s.most, lowest);
+    }
     std::vector<float> g_roofTriangles; // this picture's: x, y of three corners each, in the shadow picture's pixels
     void silhouette(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -658,6 +690,23 @@ namespace vendetta_cell_walls
         }
         g_shadowSend(rdram, ctx, runtime);
     }
+    // FUN_0013cfe0, state 2's check 7, the run start (circle held, +0x668 & 0x2000; 0 = no run, the later checks go on):
+    // a computer on the roof never runs (the user, 2026-11-25: "Do 1"). Up there a run goes on until the roof's edge
+    // stops it, and with no ropes to send it back across, the computer's fights lived along the edges (70 % of its time
+    // 40 or more out, the runs carrying it out three times as far as in); answered 0, its stick walks it there instead.
+    PS2Runtime::RecompiledFunction g_runCheck = nullptr;
+    constexpr uint32_t kRunCheck = 0x13CFE0u;
+    void runCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t f = getRegU32(ctx, 4);
+        if (onRoofAt(f) && (Ps2FastRead8(rdram, f + kSideByte) & kComputer) != 0u)
+        {
+            SET_GPR_U64(ctx, 2, 0u);
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        g_runCheck(rdram, ctx, runtime);
+    }
     // FUN_0013bf18, state 2's check: climbing a turnbuckle: never from the roof
     void turnbuckleStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -833,6 +882,7 @@ namespace vendetta_cell_walls
                 shake = DoorShake();
             }
             roofHold(rdram, f);
+            trackSlamAir(rdram, f, player);
             if (g_trace)
             {
                 static uint32_t picture = 0u;
@@ -1327,7 +1377,9 @@ namespace vendetta_cell_walls
                                {"computer: seconds before following its opponent up", &g_numbers.cpuFollow, 0.0f, 60.0f},
                                {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
                                 0.0f, 60.0f},
-                               {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f}};
+                               {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f},
+                               {"the roof's panels: slams a stage", &g_numbers.panelSlams, 1.0f, 100.0f},
+                               {"the roof's panels: clear air under a body slammed", &g_numbers.panelAir, 0.0f, 100.0f}};
         if (const vendetta_mods::Json *numbers = root.find("numbers"); numbers && numbers->isObject())
             for (const auto &[key, value] : numbers->members)
             {
@@ -1420,13 +1472,15 @@ void vendetta_cell::readClipValues()
             readNames(*roof, "on top of a step", g_roofSounds.onStep, skipped);
             readNames(*roof, "on top of a stomp", g_roofSounds.onStomp, skipped);
             readNames(*roof, "in place of a slam", g_roofSounds.slam, skipped);
+            readNames(*roof, "when a panel breaks", g_roofSounds.panelBreaks, skipped);
         }
         else
             skipped.push_back("\"roof sounds\" (not an object)");
     }
     // a name the cage's recordings lack: said once here, never played
     const std::map<std::string, uint32_t> &recorded = vendetta_cage::customSoundIds();
-    for (const std::vector<std::string> *list : {&g_roofSounds.onStep, &g_roofSounds.onStomp, &g_roofSounds.slam})
+    for (const std::vector<std::string> *list :
+         {&g_roofSounds.onStep, &g_roofSounds.onStomp, &g_roofSounds.slam, &g_roofSounds.panelBreaks})
         for (const std::string &name : *list)
             if (recorded.find(name) == recorded.end())
                 skipped.push_back("\"roof sounds\": \"" + name + "\" (no such recording in cage.json's \"custom sounds\")");
@@ -1471,6 +1525,8 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     // the roof's panels: whole at every match's start; VENDETTA_CELLTEST_PANELS=<a>,<b>,<c>,<d> (tests): each panel at
     // that stage from the start (0 whole, 1 and 2 damaged, 3 broken)
     std::fill(std::begin(g_panelStage), std::end(g_panelStage), 0);
+    std::fill(std::begin(g_panelHits), std::end(g_panelHits), 0);
+    std::fill(std::begin(g_slamAir), std::end(g_slamAir), SlamAir());
     if (const char *v = std::getenv("VENDETTA_CELLTEST_PANELS"))
     {
         int q = 0;
@@ -1487,6 +1543,25 @@ int vendetta_cell::panelStage(int panel)
 {
     using namespace vendetta_cell_walls;
     return panel >= 0 && panel < 8 ? g_panelStage[panel] : 0;
+}
+
+int vendetta_cell::damagePanel(int panel, int &hits)
+{
+    using namespace vendetta_cell_walls;
+    hits = 0;
+    if (panel < 0 || panel >= 8 || g_panelStage[panel] >= 3)
+        return -1;
+    if (++g_panelHits[panel] >= static_cast<int>(g_numbers.panelSlams + 0.5f))
+        g_panelHits[panel] = 0, ++g_panelStage[panel];
+    hits = g_panelHits[panel];
+    return g_panelStage[panel];
+}
+
+float vendetta_cell::slamAir(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+    return g_slamAir[player].state ? g_slamAir[player].most : 0.0f;
 }
 
 void vendetta_cell::stateTableForMatch(uint8_t *rdram)
@@ -1980,6 +2055,7 @@ void installVendettaCell(PS2Runtime &runtime)
     const Wrap wraps[] = {{kSettle, &g_settleOriginal, settle, "FUN_00132798"},
                           {kSettlePlace, &g_settlePlaceOriginal, settlePlace, "FUN_00132830"},
                           {kTurnbuckleStart, &g_turnbuckleStart, turnbuckleStart, "FUN_0013bf18"},
+                          {kRunCheck, &g_runCheck, runCheck, "FUN_0013cfe0"},
                           {0x1B2230u, &g_silhouette, silhouette, "FUN_001b2230"},
                           {kShadowSend, &g_shadowSend, shadowSend, "FUN_001ba298"},
                           {kReceivers, &g_receivers, receivers, "FUN_001288c8"},

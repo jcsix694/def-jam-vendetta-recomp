@@ -1150,6 +1150,16 @@ float vendetta_cage::cellDoorTop()
     return m.ok && m.hasDoor ? m.doorTop : 0.0f;
 }
 
+int vendetta_cage::cellPanelAt(float x, float z)
+{
+    using namespace vendetta_cage_draw;
+    const Model &m = g_cellModels[vendetta_ring::activeSides() == 6 ? 1 : 0];
+    for (int q = 0; m.ok && q < m.panels; ++q)
+        if (x >= m.panelBox[q][0] && x <= m.panelBox[q][1] && z >= m.panelBox[q][2] && z <= m.panelBox[q][3])
+            return q;
+    return -1;
+}
+
 void vendetta_cage::cellDoorBroken(bool broken)
 {
     using namespace vendetta_cage_draw;

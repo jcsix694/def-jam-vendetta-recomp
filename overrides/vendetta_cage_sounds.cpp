@@ -41,6 +41,13 @@
 //   0) is left to the game.
 // The clip owner's place decides (vendetta_cell::onRoof: from standing up on the roof until climbing off it): the
 // roof, the wall and the floor are apart, so both fighters of a move are on the same level.
+// The roof's panels that break: an impact on the floor (0x06) counts against a panel when its fighter is on the roof and
+// receiving a move (state 38 a grapple's, 42 a running grab's, 18 a running attack's: the one doing it, 37 / 41, never),
+// it is the last 0x06 of its clip (a move with several slams counts its last: the rest of the clip's events read from
+// the entry the sound step keeps for the player at 0x1E30F60 + 4p: the name's 8 bytes, the count,
+// the events {s16 frame, s16 words, id, words}), and its hips (+0x15C) are over one of the middle panels
+// (vendetta_cage::cellPanelAt): the panel a stage on (vendetta_cell::damagePanel); broken, cell.json's "when a panel
+// breaks" recordings with the slam's own. VENDETTA_CELLLOG=1: a line for each slam on the roof weighed.
 // VENDETTA_CAGESOUNDLOG=1: each recording read, each one started (its level and place), the pause's fades, each roof
 // sound; =2 also every clip event the game runs (player, id, frame, play).
 #include "ps2_runtime.h"
@@ -56,6 +63,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -88,6 +96,9 @@ namespace vendetta_cage_sounds
                        kBodyOnMat = 0x38u;
     constexpr float kRunningStepHeard = 0.48f;       // the running step's own gate in the sound engine: 48 of 100
     constexpr float kHeavySide = 8000.0f / 32768.0f; // the heavy impact's two copies, each this far to a side
+    constexpr uint32_t kSoundEntries = 0x1E30F60u;   // each player's clip sound entry (the sound step's)
+    constexpr uint32_t kState = 0x40u;
+    constexpr uint32_t kReceiving[] = {38u, 42u, 18u}; // a grapple's receiver, a running grab's, a running attack's
     uint32_t g_eventCopy = 0;                        // 16 bytes of guest memory: a running step made a step
 
     struct Recording
@@ -270,6 +281,97 @@ namespace vendetta_cage_sounds
         }
     }
 
+    std::string hex(uint32_t v)
+    {
+        char s[16];
+        std::snprintf(s, sizeof(s), "%x", v);
+        return s;
+    }
+    bool cellLogOn()
+    {
+        static const bool on = std::getenv("VENDETTA_CELLLOG") != nullptr;
+        return on;
+    }
+
+    // The rest of the clip after this event has another impact on the floor: the clip's entry (kSoundEntries: the
+    // name's 8 bytes, the count at + 8, the events from + 0xC, as FUN_001c4720 reads it) walked from its first event,
+    // the event found by its address (the segment bits aside) or else by its frame, id and first word (an event handed
+    // on from a copy); `found` false when it isn't in the entry (then it counts, as the last)
+    bool laterImpact(uint8_t *rdram, uint32_t player, uint32_t event, bool &found)
+    {
+        found = false;
+        const uint32_t entry = Ps2FastRead32(rdram, kSoundEntries + 4u * player) & 0x1FFFFFFFu;
+        if (entry == 0u)
+            return false;
+        const uint32_t count = Ps2FastRead32(rdram, entry + 8u);
+        if (count > 4096u)
+            return false;
+        const uint32_t at = event & 0x1FFFFFFFu;
+        const uint32_t frame = Ps2FastRead16(rdram, at), word = Ps2FastRead32(rdram, at + 4u), first = Ps2FastRead32(rdram, at + 8u);
+        for (int pass = 0; pass < 2 && !found; ++pass)
+        {
+            uint32_t e = entry + 12u;
+            bool later = false;
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                const int32_t words = static_cast<int16_t>(Ps2FastRead16(rdram, e + 2u));
+                const uint32_t id = Ps2FastRead32(rdram, e + 4u) & 0x0FFFFFFFu;
+                const bool same = pass == 0 ? e == at
+                                            : Ps2FastRead16(rdram, e) == frame && Ps2FastRead32(rdram, e + 4u) == word &&
+                                                  (words < 1 || Ps2FastRead32(rdram, e + 8u) == first);
+                if (!found && same)
+                    found = true;
+                else if (found && id == kImpact)
+                    later = true;
+                e += 8u + 4u * static_cast<uint32_t>(std::max(words, 0));
+            }
+            if (found)
+                return later;
+        }
+        return false;
+    }
+
+    // an impact on the floor by a fighter on the roof: weighed against the roof's panels
+    void panelSlam(uint8_t *rdram, uint32_t player, uint32_t event)
+    {
+        const uint32_t fighter = kFighters + kFighterBytes * player;
+        if (!vendetta_cell::onRoof(rdram, fighter))
+            return;
+        const uint32_t state = Ps2FastRead32(rdram, fighter + kState);
+        const bool receiving = std::find(std::begin(kReceiving), std::end(kReceiving), state) != std::end(kReceiving);
+        bool found = false;
+        const bool later = receiving && laterImpact(rdram, player, event, found);
+        float hips[3];
+        for (int i = 0; i < 3; ++i)
+        {
+            const uint32_t b = Ps2FastRead32(rdram, fighter + kHips + 4u * i);
+            std::memcpy(&hips[i], &b, 4);
+        }
+        const int panel = vendetta_cage::cellPanelAt(hips[0], hips[2]);
+        const float air = vendetta_cell::slamAir(rdram, fighter), line = vendetta_cell::numbers().panelAir;
+        const bool lifted = air >= line;
+        int stage = -2, hits = 0;
+        if (receiving && !later && lifted && panel >= 0)
+            stage = vendetta_cell::damagePanel(panel, hits);
+        if (cellLogOn())
+            std::cerr << "[cell] panels: player " << player << " slam at frame "
+                      << static_cast<int16_t>(Ps2FastRead16(rdram, event)) << " (state " << state << ", hips "
+                      << hips[0] << " " << hips[2] << ", "
+                      << "air " << air << ", "
+                      << (!receiving ? std::string("not receiving a move") : later ? std::string("a later slam to come")
+                          : !lifted ? std::string("not lifted (under ") + std::to_string(line) + ")"
+                          : found ? std::string("its move's last slam")
+                                  : "its move's last slam (not found in the clip's entry 0x" + hex(Ps2FastRead32(rdram, kSoundEntries + 4u * player)) +
+                                        ", the event at 0x" + hex(event) + ")")
+                      << "): " << (panel < 0 ? "no middle panel under it" : stage == -2 ? "panel " + std::to_string(panel) + " untouched"
+                                                                          : stage < 0 ? "panel " + std::to_string(panel) + " broken already"
+                                                                                      : "panel " + std::to_string(panel) + " at stage " + std::to_string(stage) +
+                                                                                            (hits ? ", " + std::to_string(hits) + " slam toward the next" : std::string()))
+                      << std::endl;
+        if (stage == 3 && hits == 0)
+            startRoof(rdram, player, vendetta_cell::roofSounds().panelBreaks, 1.0f, 1.0, false, "a panel breaking");
+    }
+
     // a clip's sound event of a fighter on the cell's roof, from the router: true when answered here
     bool roofSound(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -345,6 +447,15 @@ namespace vendetta_cage_sounds
             std::cerr << "[cage] event: player " << getRegU32(ctx, 4) << " id 0x" << std::hex << Ps2FastRead32(rdram, event + 4u)
                       << std::dec << " frame " << static_cast<int16_t>(Ps2FastRead16(rdram, event)) << " play "
                       << getRegU32(ctx, 6) << std::endl;
+        if (getRegU32(ctx, 31) == kRouterReturn && getRegU32(ctx, 6) != 0u && getRegU32(ctx, 4) < 4u &&
+            vendetta_cell::cellMatch(rdram))
+        {
+            const uint32_t word = Ps2FastRead32(rdram, event + 4u), player = getRegU32(ctx, 4);
+            const bool dropped = (word & kFirstTime) != 0u &&
+                                 static_cast<int32_t>(Ps2FastRead32(rdram, kRestarts + 4u * player)) > 0;
+            if ((word & ~kFirstTime) == kImpact && !dropped)
+                panelSlam(rdram, player, event);
+        }
         if (getRegU32(ctx, 31) == kRouterReturn && roofSound(rdram, ctx, runtime))
             return;
         if ((Ps2FastRead32(rdram, event + 4u) & ~0x10000000u) != vendetta_clipsounds::kCustomSound)

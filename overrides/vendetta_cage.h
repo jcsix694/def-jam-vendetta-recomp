@@ -178,6 +178,9 @@ namespace vendetta_cage
     bool cellDoor(float &hingeX, float &hingeZ, float &latchX, float &latchZ);
     float cellDoorTop(); // the leaf's highest point (0: no door)
     void cellDoorBroken(bool broken);
+    // The roof's panels that break (the cell's model, version 5): the panel whose box (its whole polygons' x, z) holds
+    // (x, z), or -1
+    int cellPanelAt(float x, float z);
     void doorRattle(float amount, float pictures);
     // (vendetta_cage_climb.cpp) one of the cage's clips posed on this fighter's own skeleton: the hips' farthest place
     // straight ahead or behind (the largest |z| in the clip's own space: x the wrestler's left, z ahead), at which frame,

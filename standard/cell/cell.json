@@ -11,7 +11,9 @@
     "computer: a climb's chance a second, every opponent down and hurt": 0.3,
     "computer: seconds before following its opponent up": 1,
     "computer: seconds on the roof before climbing down after its opponent": 1.5,
-    "computer: seconds alone on the roof before climbing down": 10
+    "computer: seconds alone on the roof before climbing down": 10,
+    "the roof's panels: slams a stage": 2,
+    "the roof's panels: clear air under a body slammed": 3.6
   },
   "climb": {
     "steps to the top hold": 4,
@@ -175,6 +177,9 @@
     "in place of a slam": [
       "CAGE THROW 1",
       "CAGE TAP"
+    ],
+    "when a panel breaks": [
+      "CAGE BANG"
     ]
   }
 }

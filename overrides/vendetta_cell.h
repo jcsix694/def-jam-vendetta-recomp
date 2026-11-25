@@ -32,6 +32,11 @@ namespace vendetta_cell
         float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
         float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
         float cpuAlone = 10.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
+        // the roof's panels that break (vendetta_cage_sounds.cpp weighs each slam)
+        float panelSlams = 2.0f;     // "the roof's panels: slams a stage": slams that count to put a panel a stage on
+        float panelAir = 3.6f;       // "the roof's panels: clear air under a body slammed": the most clear air under the
+                                     // body slammed (its lowest body point, the pelvis at standing height or above) during
+                                     // the move, at least this for the slam to count (a lift, not a hit and a fall)
     };
 
     // This match is Hell in a Cell (the rule word's kRuleCell, vendetta_cage.h)
@@ -60,7 +65,7 @@ namespace vendetta_cell
     // not played). A list left out or empty: the game's own sound only (for the steps and the stomp the mat's).
     struct RoofSounds
     {
-        std::vector<std::string> onStep, onStomp, slam;
+        std::vector<std::string> onStep, onStomp, slam, panelBreaks; // "when a panel breaks": with the slam's own
         bool given = false; // the file has "roof sounds"
     };
     const RoofSounds &roofSounds();
@@ -102,6 +107,13 @@ namespace vendetta_cell
     // The roof's panels that break (the cell's model, version 5: four middle panels, each in four stages): the stage a
     // panel is at this match, 0 whole, 1 and 2 damaged, 3 broken (the cell's draw shows that stage's polygons)
     int panelStage(int panel);
+    // A slam that counts landed on a panel (vendetta_cage_sounds.cpp decides): one more against it; every "slams a
+    // stage" of them its stage one on, at most broken (3). Returns the stage it is at now (`hits` the slams toward the
+    // next), or -1 if it was broken already (nothing changes)
+    int damagePanel(int panel, int &hits);
+    // The most clear air under a fighter's body during the move it is receiving now (its lowest body point over the
+    // floor, while its pelvis is at standing height or above): 0 when it isn't receiving a move on the roof
+    float slamAir(uint8_t *rdram, uint32_t fighter);
     void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
     float roofHeight();
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that
