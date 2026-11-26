@@ -48,8 +48,14 @@
 // the events {s16 frame, s16 words, id, words}), and its hips (+0x15C) are over one of the middle panels
 // (vendetta_cage::cellPanelAt): the panel a stage on (vendetta_cell::damagePanel); broken, cell.json's "when a panel
 // breaks" recordings with the slam's own. VENDETTA_CELLLOG=1: a line for each slam on the roof weighed.
+// The cell's wall (cell.json's "wall sounds", vendetta_cell::wallSounds): the game plays a hit into a wall as the clip's
+// impact on the floor 0x06 or heavy fall 0x07 (a whipped runner crashing into it, state 66: the heavy fall as its second
+// clip starts; the edge whip's receiver thrown into the wall facing it, 65: at the hit), the same as into its barricade
+// (the cell's faces copy the barricade's words). When the wall it hit is one of the cell's (vendetta_cell::hitCellWall:
+// the wall it last touched), the game's is not played and the recordings named start together, as recorded.
 // VENDETTA_CAGESOUNDLOG=1: each recording read, each one started (its level and place), the pause's fades, each roof
-// sound; =2 also every clip event the game runs (player, id, frame, play).
+// and wall sound; =2 also every clip event the game runs (player, id, frame, play); =4 also every sound command the
+// game queues (FUN_001c4db0: its caller and its 16 bytes).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
@@ -99,6 +105,7 @@ namespace vendetta_cage_sounds
     constexpr uint32_t kSoundEntries = 0x1E30F60u;   // each player's clip sound entry (the sound step's)
     constexpr uint32_t kState = 0x40u;
     constexpr uint32_t kReceiving[] = {38u, 42u, 18u}; // a grapple's receiver, a running grab's, a running attack's
+    constexpr uint32_t kWhippedState = 65u, kCrashState = 66u; // whipped (the edge whip's receiver), crashing into a wall
     uint32_t g_eventCopy = 0;                        // 16 bytes of guest memory: a running step made a step
 
     struct Recording
@@ -136,6 +143,19 @@ namespace vendetta_cage_sounds
                   << getRegU32(ctx, 4) << ")" << std::dec << std::endl;
         gateCheck(rdram, "before it");
         g_watchedOriginal[N](rdram, ctx, runtime);
+    }
+    // research (VENDETTA_CAGESOUNDLOG=4): every sound command the game queues, FUN_001c4db0(command, slot): the caller and
+    // the command's 16 bytes
+    constexpr uint32_t kQueue = 0x1C4DB0u;
+    PS2Runtime::RecompiledFunction g_queueOriginal = nullptr;
+    void queued(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t command = getRegU32(ctx, 4);
+        std::cerr << "[cage] queued: from 0x" << std::hex << getRegU32(ctx, 31) << " command";
+        for (uint32_t o = 0; o < 16u; o += 4u)
+            std::cerr << " " << Ps2FastRead32(rdram, command + o);
+        std::cerr << std::dec << std::endl;
+        g_queueOriginal(rdram, ctx, runtime);
     }
     std::atomic<float> g_pauseTarget{1.0f}; // 0 while the game is paused
     float g_pauseGain = 1.0f;               // the mixer's: toward the target, 250 ms the whole way
@@ -255,7 +275,7 @@ namespace vendetta_cage_sounds
 
     // the recordings named, started together for a player at one pitch (a heavy impact twice, to the sides)
     void startRoof(uint8_t *rdram, uint32_t player, const std::vector<std::string> &names, float loudness, double step,
-                   bool twice, const char *what)
+                   bool twice, const char *what, const char *where = "roof")
     {
         const float gain = loudness * effectsLevel(rdram);
         const float pan = wrestlerPan(rdram, player);
@@ -275,7 +295,7 @@ namespace vendetta_cage_sounds
             else
                 start(sound, gain * sound->volume, pan, step);
             if (logOn())
-                std::cerr << "[cell] roof sound: " << name << " (player " << player << ", " << what << ", loudness "
+                std::cerr << "[cell] " << where << " sound: " << name << " (player " << player << ", " << what << ", loudness "
                           << loudness << ", pitch " << step << (twice ? ", twice to the sides" : "") << ", across " << pan
                           << ")" << std::endl;
         }
@@ -351,6 +371,13 @@ namespace vendetta_cage_sounds
         const float air = vendetta_cell::slamAir(rdram, fighter), line = vendetta_cell::numbers().panelAir;
         const bool lifted = air >= line;
         int stage = -2, hits = 0;
+        if (receiving && panel >= 0 && vendetta_cell::panelStage(panel) >= 3 &&
+            vendetta_cell::overHole(hips[0], hips[2], -0.5f))
+        {
+            // a slam landing it over the hole: it falls through
+            vendetta_cell::fallIntoHole(rdram, fighter, "its slam landed it over the hole");
+            return;
+        }
         if (receiving && !later && lifted && panel >= 0)
             stage = vendetta_cell::damagePanel(panel, hits);
         if (cellLogOn())
@@ -440,6 +467,33 @@ namespace vendetta_cage_sounds
         return true;
     }
 
+    // a clip's hit of a whipped fighter into the cell's wall, from the router: true when answered here
+    bool wallSound(uint8_t *rdram, R5900Context *ctx)
+    {
+        const uint32_t player = getRegU32(ctx, 4);
+        if (player >= 4u || getRegU32(ctx, 6) == 0u || !vendetta_cell::cellMatch(rdram))
+            return false;
+        const uint32_t event = getRegU32(ctx, 5);
+        const uint32_t word = Ps2FastRead32(rdram, event + 4u), id = word & ~kFirstTime;
+        if (id != kImpact && id != kHeavyFall)
+            return false;
+        const uint32_t fighter = kFighters + kFighterBytes * player;
+        const uint32_t state = Ps2FastRead32(rdram, fighter + kState);
+        if ((state != kWhippedState && state != kCrashState) || vendetta_cell::onRoof(rdram, fighter) ||
+            !vendetta_cell::hitCellWall(rdram, fighter))
+            return false;
+        if ((word & kFirstTime) != 0u && static_cast<int32_t>(Ps2FastRead32(rdram, kRestarts + 4u * player)) > 0)
+            return false; // the game drops it
+        const std::vector<std::string> &names = vendetta_cell::wallSounds().hit;
+        if (names.empty())
+            return false;
+        startRoof(rdram, player, names, 1.0f, 1.0, false,
+                  state == kCrashState ? "in place of a crash into the wall" : "in place of a throw into the wall", "wall");
+        SET_GPR_U64(ctx, 2, 1u); // the game's own not played
+        ctx->pc = getRegU32(ctx, 31);
+        return true;
+    }
+
     // FUN_001c3e18: the cage's event ours; any other the game's
     void dispatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -459,7 +513,7 @@ namespace vendetta_cage_sounds
             if ((word & ~kFirstTime) == kImpact && !dropped)
                 panelSlam(rdram, player, event);
         }
-        if (getRegU32(ctx, 31) == kRouterReturn && roofSound(rdram, ctx, runtime))
+        if (getRegU32(ctx, 31) == kRouterReturn && (wallSound(rdram, ctx) || roofSound(rdram, ctx, runtime)))
             return;
         if ((Ps2FastRead32(rdram, event + 4u) & ~0x10000000u) != vendetta_clipsounds::kCustomSound)
         {
@@ -553,6 +607,8 @@ void installVendettaCageSounds(PS2Runtime &runtime)
     }
     runtime.replaceFunction(kDispatch, dispatch);
     vendetta_mixer::add(mix);
+    if (logLevel() >= 4 && (g_queueOriginal = runtime.lookupFunction(kQueue)))
+        runtime.replaceFunction(kQueue, queued);
     if (logLevel() >= 3)
     {
         const PS2Runtime::RecompiledFunction hooks[] = {watched<0>, watched<1>, watched<2>, watched<3>};

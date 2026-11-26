@@ -1957,10 +1957,85 @@ namespace vendetta_cage_climb
     // on the roof, at state 2's checks: triangle with the stick out through the roof's edge, the hips near it: turned to
     // face in, crouched (326B) where the climb would crouch, then down as from the climb (over the door too: the climb
     // keeps the feet above its frame there, the way down is along past it)
+    // one on the roof that never climbed up there (put there by a test: VENDETTA_CELLTEST_ROOF) has no record of its climb
+    // to climb down from: the record made as a climb up this side would leave it, the rules played picture by picture
+    // from the floor below to crouched on the top, up held, no bar, each clip they ask for played a frame a picture
+    // posed on its own skeleton (the body's points as the game would give them: the wires and the mat hold it as in a
+    // real climb)
+    bool madeRoofClimber(uint8_t *rdram, uint32_t fighter, int index, const CageSide &side, float x, float z)
+    {
+        g_cellNumbers = vendetta_cell::climbNumbers();
+        std::string why;
+        Skeleton s;
+        const uint32_t model = Ps2FastRead32(rdram, kRigs + kRigSize * static_cast<uint32_t>(index) + kRigModel);
+        constexpr uint32_t kRoomBones[CAGE_ROOMS] = {5u, 8u, 12u, 14u, 18u, 20u, 26u, 29u, 36u, 39u}; // (clipBodyReach's)
+        if (!workOutHeights(rdram, index, why) || !readSkeleton(rdram, model, s, why) || s.rest.size() <= 39u)
+        {
+            std::cerr << "[cell] climb: player " << index << " can't climb down: " << (why.empty() ? "no body" : why) << std::endl;
+            return false;
+        }
+        const float u = x * side.nz - z * side.nx; // along the side, (tx, tz) = (nz, -nx)
+        const float sx = side.nx * (side.distance + 5.5f) + side.nz * u, sz = side.nz * (side.distance + 5.5f) - side.nx * u;
+        CageClimber c{};
+        CagePictureOut out{};
+        cage_rules_start_side(&num(), &side, sx, 0.0f, sz, &c, &out);
+        // the clip playing: its channels on the skeleton, its last frame, the frame now
+        int32_t playing = -1;
+        std::vector<Channel> channels;
+        uint32_t last = 0;
+        float frame = 0.0f;
+        auto play = [&](int32_t clip) {
+            playing = clip, frame = 0.0f, last = 0, channels.clear();
+            const std::vector<uint8_t> *bytes = vendetta_animations_cageClipBytes(static_cast<uint32_t>(clip));
+            std::vector<uint8_t> game;
+            if (!bytes && clip == CAGE_CLIP_CELL_REST && vendetta_animations_gameClipBytes(kTurnbuckleCrouch, game))
+                bytes = &game;
+            if (!bytes || !readClip(*bytes, s, last, channels))
+                channels.clear(), last = 0;
+        };
+        play(out.clip);
+        CagePictureIn in{};
+        in.up = 1, in.momentum = 1e6f, in.step = 1.0f;
+        const float sc = s.scale;
+        for (int k = 0; k < 6000 && c.phase != CAGE_PHASE_ON_CELL && c.phase != CAGE_PHASE_NONE; ++k)
+        {
+            in.frame = frame;
+            in.progress = last ? std::min(1.0f, frame / static_cast<float>(last)) : 1.0f;
+            in.clipEnded = frame >= static_cast<float>(last) ? 1 : 0;
+            if (!channels.empty())
+            {
+                const std::vector<Matrix> w = pose(s, channels, frame);
+                auto point = [&](uint32_t bone) { return CagePoint{w[bone][14] * sc, w[bone][12] * sc, w[bone][13] * sc}; };
+                for (int32_t i = 0; i < CAGE_ROOMS; ++i)
+                    in.body.rooms[i] = point(kRoomBones[i]);
+                in.body.ankleLeft = point(kLeftAnkleBone), in.body.ankleRight = point(kRightAnkleBone);
+                in.body.hips = point(kHipsBone), in.body.hipLeft = point(25u), in.body.hipRight = point(35u);
+            }
+            CagePictureOut o{};
+            cage_rules_picture(&num(), &g_heights[index].h, &c, &in, &o);
+            if (o.clip != 0)
+                play(o.clip);
+            else
+                frame += 1.0f;
+        }
+        if (c.phase != CAGE_PHASE_ON_CELL)
+        {
+            std::cerr << "[cell] climb: player " << index << " can't climb down: the climb up didn't reach the top (phase "
+                      << c.phase << ")" << std::endl;
+            return false;
+        }
+        c.pictures = 0, c.clip = 0;
+        g_roofClimber[index] = c;
+        g_hasRoofClimber[index] = true;
+        std::cerr << "[cell] climb: player " << index << " on the roof without a climb up: its climb made (hold " << c.hold
+                  << ", out " << c.out << " along " << c.along << " y " << c.y << ", crouched from out " << c.perchOut
+                  << " y " << c.perchY << ")" << std::endl;
+        return true;
+    }
+
     bool tryRoofClimbDown(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
     {
-        if (!(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || !g_hasRoofClimber[index] ||
-            vendetta_animations_cageClip(kCrouchDown) == 0u ||
+        if (!(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || vendetta_animations_cageClip(kCrouchDown) == 0u ||
             ((Ps2FastRead8(rdram, fighter + kSide) & kComputer) && !vendetta_cage::cellCpuMayClimb(rdram, fighter)))
             return false;
         float nx = 0.0f, nz = 0.0f, x = 0.0f, z = 0.0f;
@@ -1972,6 +2047,8 @@ namespace vendetta_cage_climb
                           << "out through it" << std::endl;
             return false;
         }
+        if (!g_hasRoofClimber[index] && !madeRoofClimber(rdram, fighter, index, side, x, z))
+            return false;
         Climb &cl = g_climbs[index];
         cl = Climb();
         cl.c = g_roofClimber[index];

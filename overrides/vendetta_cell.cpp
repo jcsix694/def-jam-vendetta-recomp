@@ -128,7 +128,8 @@ namespace vendetta_cell_walls
     // FUN_00132830, a move's end, would set 0 or 10.5); its walls are the roof's edge only (a list of their own)
     bool g_onRoof[4] = {};
     uint32_t g_firstRoof = 0u;
-    constexpr uint32_t kRoofList = kArea + 0x80u; // { the roof's pair, 0 }
+    constexpr uint32_t kRoofList = kArea + 0x80u; // { the roof's pair, the hole's rim's pair or 0, 0 }
+    constexpr uint32_t kRoofEdgeList = kArea + 0x90u; // { the roof's pair, 0 }: the edge without the hole's rim
     constexpr float kRoofEdgeHigh = 30.0f;        // the roof's edge faces from the top up this far
     constexpr uint32_t kRoofPermissions = 0x80u;
     constexpr uint32_t kSettle = 0x132798u, kSettlePlace = 0x132830u, kTurnbuckleStart = 0x13BF18u;
@@ -178,6 +179,8 @@ namespace vendetta_cell_walls
     vendetta_mods::Json g_climb; // cell.json's "climb": the climb's numbers over the cage's
     bool g_newMatch = true, g_on = false;
     uint32_t g_firstInner = 0u, g_firstOuter = 0u, g_end = 0u;
+    int g_holeMask = -1;     // the roof's hole: the broken panels its rim was made for (-1: not made)
+    uint16_t g_roofKind = 0; // the game's outside wall's kind, as the roof's edge records have it
     std::vector<std::pair<float, float>> g_outline;
     std::unordered_map<uint32_t, uint32_t> g_lists[2]; // [inside 0 / outside 1]: a floor list -> the same with the faces in front
     uint32_t g_listsUsed = 0u;
@@ -250,6 +253,8 @@ namespace vendetta_cell_walls
         const size_t n = std::min<size_t>(g_outline.size(), kMaxSides / 2u);
         const uint16_t kind = static_cast<uint16_t>(Ps2FastRead16(rdram, kGameOutsideWall + 0x42u) & 0xFFF0u);
         const uint32_t more = Ps2FastRead32(rdram, kGameOutsideWall + 0x44u);
+        g_roofKind = kind;
+        g_holeMask = -1; // the hole's rim made again after the roof's edge
         // the pieces: each side, the door's side cut at the door (the model's hinge and latch on that side's line)
         g_pieces.clear();
         g_door = -1;
@@ -342,6 +347,8 @@ namespace vendetta_cell_walls
         Ps2FastWrite32(rdram, kPairs + 20u, g_firstRoof + (sides - 1u) * kRecordBytes);
         Ps2FastWrite32(rdram, kRoofList, kPairs + 16u);
         Ps2FastWrite32(rdram, kRoofList + 4u, 0u);
+        Ps2FastWrite32(rdram, kRoofEdgeList, kPairs + 16u);
+        Ps2FastWrite32(rdram, kRoofEdgeList + 4u, 0u);
         Ps2FastWrite32(rdram, kPairs, g_firstInner);
         Ps2FastWrite32(rdram, kPairs + 4u, g_firstInner + (m - 1u) * kRecordBytes);
         Ps2FastWrite32(rdram, kPairs + 8u, g_firstOuter);
@@ -478,6 +485,19 @@ namespace vendetta_cell_walls
     bool g_captureNext = false;     // the next shadow send is a roof fighter's
     uint32_t g_lastSilhouette = 4u; // the last slot's silhouette (a lower one starts a new picture)
     int g_panelStage[8] = {}; // the roof's panels that break: each one's stage (0 whole, 1 and 2 damaged, 3 broken)
+    // The roof's hole (step 4): the broken panels' boxes, the rim's stretches (the boxes' sides less what two broken
+    // panels share; (nx, nz) out of the hole), made again whenever the broken panels change (g_holeMask: which, -1 not
+    // made). The rim is a game wall each stretch (after the roof's edge records, g_end on), facing out of the hole, a
+    // plain stop (the roof's edge's permissions 0x80), in the roof's list after the edge's pair.
+    struct HoleEdge
+    {
+        float ax, az, bx, bz, nx, nz;
+    };
+    std::vector<std::array<float, 4>> g_holeBoxes;
+    std::vector<HoleEdge> g_holeEdges;
+    constexpr uint32_t kHolePair = kPairs + 24u;
+    constexpr int kHoleNumber = kFirstNumber + 60;
+    constexpr float kHoleIn = 0.5f; // hips this far in over the hole: over it (a walker is held 4.5 out)
     int g_panelHits[8] = {};  // and the slams against it toward its next stage
 
     // The roof's panels: while a fighter on the roof receives a move (state 38 a grapple's, 42 a running grab's, 18 a
@@ -496,11 +516,62 @@ namespace vendetta_cell_walls
     struct RoofFall
     {
         bool pending = false, on = false, slammed = false, landed = false;
+        bool offEdge = false;      // off the roof's edge (to the floor outside), else through a hole (into the ring)
+        bool pushed = false;       // pushed out over the drop (a fall from the balance): (nx, nz) the way
+        bool backward = false;     // pushed off with its back to the drop: falls backward (else face first)
+        float nx = 0.0f, nz = 0.0f;
         bool lying = false; // landed and lying: its down count (+0x3F4, set by state 22's first step) raised once
         float speed = 0.0f;
         int pictures = 0;
     };
     RoofFall g_falls[4];
+    // The balance at an edge (the user, 2026-11-26: an Irish whip onto an edge, the roof's or a hole's, or a strike's
+    // stagger near one: a balancing clip; any strike knocks the balancing one off; not hit, back from the edge after a
+    // while; the computer goes to hit it off). The edge: a point on it (ex, ez), the way down over it (nx, nz), a hole's
+    // rim or the roof's edge.
+    struct Balance
+    {
+        bool on = false, hole = false;
+        bool backward = false; // its back to the edge: the clips the other way round, facing away from the drop
+        int step = 0, pictures = 0;
+        float ex = 0.0f, ez = 0.0f, nx = 0.0f, nz = 1.0f;
+        float turned = 0.0f;   // its facing now (degrees), turned quickly to the balance's
+    };
+    Balance g_balance[4];
+    // a run pushed at an edge too near for the game to start it (it refuses a run with the edge about 4.5 ahead, where a
+    // walker is held): the balance starts at the next picture instead
+    struct RunAtEdge
+    {
+        bool on = false, hole = false;
+        float ex = 0.0f, ez = 0.0f, nx = 0.0f, nz = 1.0f;
+    };
+    RunAtEdge g_runAtEdge[4];
+    bool edgeNear(float x, float z, float within, float &ex, float &ez, float &nx, float &nz, float &dist, bool &hole);
+    constexpr uint32_t kTeeter = 0x326Cu, kBalancing = 0x326Du, kBackFromEdge = 0x326Eu; // the cell's own clips
+    constexpr uint32_t kTeeterBack = 0x326Fu, kBalancingBack = 0x3270u, kForwardFromEdge = 0x3271u; // the other way round
+    constexpr uint32_t kFallFaceFirst = 0x3272u, kFallBackward = 0x3273u; // knocked off: into the lying poses 52 / 51
+    // The wall a whipped fighter hits (cell.json's "wall sounds"): the wall a fighter touches, +0x7A0 (kept by the push
+    // FUN_0012ACC8 and the probe FUN_0012B600), remembered while it runs (8), is whipped (65) or crashes (66), and
+    // forgotten in any other state. The crash's state (FUN_00114E68 -> 66) clears +0x7A0 as it starts, so a runner's
+    // wall is kept from its run; the edge whip's receiver (65) is held to the wall it touches now, so one whipped off a
+    // wall into the open isn't taken for a hit on the wall behind it.
+    constexpr uint32_t kTouched = 0x7A0u;
+    constexpr uint32_t kRunningState = 8u, kWhippedState = 65u, kCrashingState = 66u;
+    uint32_t g_lastWall[4] = {};
+    void trackWall(uint8_t *rdram, uint32_t f, uint32_t player)
+    {
+        const uint32_t state = Ps2FastRead32(rdram, f + kState), wall = Ps2FastRead32(rdram, f + kTouched);
+        if (state == kWhippedState)
+            g_lastWall[player] = wall;
+        else if (state == kRunningState || state == kCrashingState)
+        {
+            if (wall)
+                g_lastWall[player] = wall;
+        }
+        else
+            g_lastWall[player] = 0u;
+    }
+
     void trackSlamAir(uint8_t *rdram, uint32_t f, uint32_t player)
     {
         SlamAir &s = g_slamAir[player & 3u];
@@ -701,22 +772,181 @@ namespace vendetta_cell_walls
         }
         g_shadowSend(rdram, ctx, runtime);
     }
-    // FUN_0013cfe0, state 2's check 7, the run start (circle held, +0x668 & 0x2000; 0 = no run, the later checks go on):
-    // a computer on the roof never runs (the user, 2026-11-25: "Do 1"). Up there a run goes on until the roof's edge
-    // stops it, and with no ropes to send it back across, the computer's fights lived along the edges (70 % of its time
-    // 40 or more out, the runs carrying it out three times as far as in); answered 0, its stick walks it there instead.
+    // the way from (x, z) along (dx, dz) (of length 1) to the roof's edge, 1e9 if it never meets one
+    // along a line from (x, z), how far to the hole's rim (the rim's wall holds a body's box 4.5 out: that far before
+    // it); 1e9: it never meets it
+    float toHole(float x, float z, float dx, float dz)
+    {
+        float best = 1e9f;
+        for (const std::array<float, 4> &b : g_holeBoxes)
+        {
+            // the box grown by the wall's hold, met by the ray (slabs)
+            const float lo[2] = {b[0] - 4.5f, b[2] - 4.5f}, hi[2] = {b[1] + 4.5f, b[3] + 4.5f}, o[2] = {x, z}, d[2] = {dx, dz};
+            float t0 = 0.0f, t1 = 1e9f;
+            bool miss = false;
+            for (int k = 0; k < 2 && !miss; ++k)
+            {
+                if (std::fabs(d[k]) < 1e-6f)
+                {
+                    miss = o[k] < lo[k] || o[k] > hi[k];
+                    continue;
+                }
+                float a = (lo[k] - o[k]) / d[k], c = (hi[k] - o[k]) / d[k];
+                if (a > c)
+                    std::swap(a, c);
+                t0 = std::max(t0, a), t1 = std::min(t1, c);
+                miss = t0 > t1;
+            }
+            if (!miss)
+                best = std::min(best, t0);
+        }
+        return best;
+    }
+    float toRoofEdge(float x, float z, float dx, float dz)
+    {
+        float best = 1e9f;
+        for (size_t i = 0, n = g_outline.size(); i < n; ++i)
+        {
+            const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+            const float ex = q.first - p.first, ez = q.second - p.second, len = std::sqrt(ex * ex + ez * ez);
+            const float ox = ez / len, oz = -ex / len; // out through this edge
+            const float out = dx * ox + dz * oz;
+            if (out <= 1e-4f)
+                continue;
+            best = std::min(best, std::max(0.0f, -((x - p.first) * ox + (z - p.second) * oz)) / out);
+        }
+        return best;
+    }
+    // FUN_0013cfe0, state 2's check 7, the run start (circle held, +0x668 & 0x2000; 0 = no run, the later checks go on).
+    // Up there a run goes on until the roof's edge stops it (no ropes to send it back across): with every run allowed
+    // the computer's fights lived along the edges (70 % of its time 40 or more out). A computer on the roof runs only at
+    // an opponent on the roof ahead of it (within 45 degrees of the run's line), that opponent at least cell.json's
+    // "computer: runs on the roof: the opponent in from the edge" in, with at least "...: open roof past the opponent"
+    // along the run's line beyond it; otherwise 0 and its stick walks it in. The run's line is the one the check itself
+    // takes (+0x598): the held direction's heading from the table at 0x235C60 (FUN_00132cc8: the stick's eight ways, 1
+    // to 8), else the fighter's heading +0x55C (degrees, x = sin, z = cos as FUN_0012f2a0 makes the step). A run that
+    // misses is stopped short of the edge by runStop.
     PS2Runtime::RecompiledFunction g_runCheck = nullptr;
     constexpr uint32_t kRunCheck = 0x13CFE0u;
+    constexpr uint32_t kRunHeadings = 0x235C60u, kHeading = 0x55Cu, kRunStep = 0x588u, kRunKind = 0x5B6u;
+    constexpr uint16_t kWhipped = 0x10u;
+    int stickWay(uint32_t held) // FUN_00132cc8
+    {
+        switch (held & 0xFu)
+        {
+        case 1: return 1;
+        case 3: return 2;
+        case 2: return 3;
+        case 6: return 4;
+        case 4: return 5;
+        case 12: return 6;
+        case 8: return 7;
+        case 9: return 8;
+        default: return 0;
+        }
+    }
+    bool roofRunRoom(uint8_t *rdram, uint32_t f, bool say)
+    {
+        const int way = stickWay(Ps2FastRead32(rdram, f + kHeld));
+        const float deg = way ? readFloat(rdram, kRunHeadings + 4u * static_cast<uint32_t>(way - 1)) : readFloat(rdram, f + kHeading);
+        const float a = deg * 3.14159265f / 180.0f;
+        const float dx = std::sin(a), dz = std::cos(a);
+        const float x = readFloat(rdram, f + kHips), z = readFloat(rdram, f + kHips + 8u);
+        const float ahead = std::min(toRoofEdge(x, z, dx, dz), toHole(x, z, dx, dz));
+        const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+        // the opponent the run is at: the nearest other fighter on the roof within 45 degrees of the line
+        float along = 1e9f, oin = 0.0f;
+        int who = -1;
+        for (int i = 0; i < 4; ++i)
+        {
+            const uint32_t o = kFighters + kFighterSize * static_cast<uint32_t>(i);
+            if (o == f || Ps2FastRead32(rdram, o + kPlayer) == 0xFFFFFFFFu)
+                continue;
+            const uint32_t op = Ps2FastRead32(rdram, o + kPlayer) & 3u;
+            if (!g_onRoof[op])
+                continue;
+            const float px = readFloat(rdram, o + kHips), pz = readFloat(rdram, o + kHips + 8u);
+            const float ox = px - x, oz = pz - z;
+            const float d = ox * dx + oz * dz, dist = std::sqrt(ox * ox + oz * oz);
+            if (d <= 0.0f || d < dist * 0.7071f || d >= along)
+                continue;
+            along = d, who = static_cast<int>(op);
+            oin = -outsideBy(px, pz);
+        }
+        const bool room = who >= 0 && oin >= g_numbers.cpuRunIn && ahead - along >= g_numbers.cpuRunPast;
+        if (say && g_log)
+        {
+            static int told = 0;
+            if (told++ < 300)
+            {
+                std::cerr << "[cell] cpu: player " << player << " on the roof would run (stick way " << way << ", heading "
+                          << deg << ", " << ahead << " to the edge): ";
+                if (who < 0)
+                    std::cerr << "nobody ahead";
+                else
+                    std::cerr << "player " << who << " " << along << " ahead, " << oin << " in from the edge, "
+                              << ahead - along << " past";
+                std::cerr << (room ? ": runs" : ": walks") << std::endl;
+            }
+        }
+        return room;
+    }
     void runCheck(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t f = getRegU32(ctx, 4);
-        if (onRoofAt(f) && (Ps2FastRead8(rdram, f + kSideByte) & kComputer) != 0u)
+        if (onRoofAt(f) && (Ps2FastRead8(rdram, f + kSideByte) & kComputer) != 0u &&
+            (Ps2FastRead32(rdram, f + kHeld) & 0x2000u) != 0u && !roofRunRoom(rdram, f, true))
         {
             SET_GPR_U64(ctx, 2, 0u);
             ctx->pc = getRegU32(ctx, 31);
             return;
         }
+        if (onRoofAt(f) && (Ps2FastRead32(rdram, f + kHeld) & 0x2000u) != 0u)
+        {
+            // a run on the roof at an edge within cell.json's "the balance: a run starts it this near an edge" (the run's
+            // line within about 50 degrees of straight at it): no run, the balance (a run there would start it at once,
+            // and right at the edge the game refuses the run, turning it away from the edge)
+            const int way = stickWay(Ps2FastRead32(rdram, f + kHeld));
+            const float deg = way ? readFloat(rdram, kRunHeadings + 4u * static_cast<uint32_t>(way - 1)) : readFloat(rdram, f + kHeading);
+            const float a = deg * 3.14159265f / 180.0f;
+            const float x = readFloat(rdram, f + kHips), z = readFloat(rdram, f + kHips + 8u);
+            RunAtEdge e;
+            float dist = 0.0f;
+            if (edgeNear(x, z, g_numbers.balanceRunNear, e.ex, e.ez, e.nx, e.nz, dist, e.hole) &&
+                std::sin(a) * e.nx + std::cos(a) * e.nz > 0.6f)
+            {
+                e.on = true;
+                g_runAtEdge[Ps2FastRead32(rdram, f + kPlayer) & 3u] = e;
+                SET_GPR_U64(ctx, 2, 0u);
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+        }
         g_runCheck(rdram, ctx, runtime);
+    }
+    // each picture: a computer's own run on the roof (state 8's loop, step 2; not one whipped, +0x5B6 & 0x10) whose line
+    // meets the roof's edge within cell.json's "computer: runs on the roof: a missed run stops from the edge" is stopped
+    // there (step 3, the run's own stop clip, as a new circle press stops it), so a run that missed doesn't carry the
+    // fight to the edge
+    void runStop(uint8_t *rdram, uint32_t f)
+    {
+        const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+        if (!g_onRoof[player] || (Ps2FastRead8(rdram, f + kSideByte) & kComputer) == 0u ||
+            Ps2FastRead32(rdram, f + kState) != 8u || Ps2FastRead32(rdram, f + 0x44u) != 2u ||
+            (Ps2FastRead16(rdram, f + kRunKind) & kWhipped) != 0u)
+            return;
+        const float sx = readFloat(rdram, f + kRunStep), sz = readFloat(rdram, f + kRunStep + 8u);
+        const float len = std::sqrt(sx * sx + sz * sz);
+        if (len < 1e-4f)
+            return;
+        const float hx = readFloat(rdram, f + kHips), hz = readFloat(rdram, f + kHips + 8u);
+        const float edge = std::min(toRoofEdge(hx, hz, sx / len, sz / len), toHole(hx, hz, sx / len, sz / len));
+        if (edge > g_numbers.cpuRunStop)
+            return;
+        Ps2FastWrite32(rdram, f + 0x44u, 3u);
+        if (g_log)
+            std::cerr << "[cell] cpu: player " << player << "'s run on the roof stopped " << edge << " from the edge"
+                      << std::endl;
     }
     // FUN_0013bf18, state 2's check: climbing a turnbuckle: never from the roof
     void turnbuckleStart(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -824,7 +1054,18 @@ namespace vendetta_cell_walls
     // stands)
     bool apartNow(uint8_t *rdram, uint32_t a, uint32_t b)
     {
-        if (!on(rdram) || a == 0u || b == 0u || a == b)
+        // only two of the four fighters (the hooks' arguments are now and then something else of the game's)
+        auto fighter = [](uint32_t f) {
+            return f >= kFighters && (f - kFighters) / kFighterSize < 4u && (f - kFighters) % kFighterSize == 0u;
+        };
+        if (on(rdram) && a != 0u && b != 0u && (!fighter(a) || !fighter(b)))
+        {
+            static int told = 0;
+            if (told++ < 5)
+                std::cerr << "[cell] apart: not a fighter: 0x" << std::hex << a << " 0x" << b << std::dec
+                          << " (the game's state " << (fighter(a) ? Ps2FastRead32(rdram, a + kState) : 0u) << ")" << std::endl;
+        }
+        if (!on(rdram) || !fighter(a) || !fighter(b) || a == b)
             return false;
         // one on the roof and one not: two levels, nothing reaches between them (the user: "i shouldnt be able to
         // interact with someone when im on top of the cage and they are not, only when we are on the same level")
@@ -874,9 +1115,222 @@ namespace vendetta_cell_walls
     // moved toward its middle; a door shake a hit stopped is ended; then each fighter (but a shaker, placed by its own
     // state) is handed to vendetta_wallkeep with the cell's pieces on its side (the door's while it stands), which keeps
     // its hips and, while a move carries it, its limbs off them
+    // the hole's rim made for the broken panels now (nothing when they haven't changed)
+    void buildHole(uint8_t *rdram)
+    {
+        int mask = 0;
+        std::vector<std::array<float, 4>> boxes;
+        for (int q = 0; q < 8; ++q)
+        {
+            float b[4];
+            if (g_panelStage[q] >= 3 && vendetta_cage::cellPanelBox(q, b[0], b[1], b[2], b[3]))
+                mask |= 1 << q, boxes.push_back({b[0], b[1], b[2], b[3]});
+        }
+        if (mask == g_holeMask || !g_firstRoof)
+            return;
+        g_holeMask = mask;
+        g_holeBoxes = boxes;
+        g_holeEdges.clear();
+        constexpr float kSame = 0.05f;
+        for (size_t i = 0; i < boxes.size(); ++i)
+        {
+            const std::array<float, 4> &b = boxes[i];
+            // its sides: 0 at z from (out -z), 1 at z to (out +z), 2 at x from (out -x), 3 at x to (out +x)
+            for (int s = 0; s < 4; ++s)
+            {
+                const bool alongX = s < 2;
+                const float at = b[alongX ? 2 + s : s - 2], out = s % 2 == 0 ? -1.0f : 1.0f;
+                std::vector<std::pair<float, float>> keep{{alongX ? b[0] : b[2], alongX ? b[1] : b[3]}};
+                for (size_t j = 0; j < boxes.size(); ++j)
+                {
+                    const std::array<float, 4> &o = boxes[j];
+                    const float oat = o[s == 0 ? 3 : s == 1 ? 2 : s == 2 ? 1 : 0];
+                    if (j == i || std::fabs(oat - at) > kSame)
+                        continue;
+                    // the other's facing side on the same line: the stretch they share is open
+                    const float lo = alongX ? o[0] : o[2], hi = alongX ? o[1] : o[3];
+                    std::vector<std::pair<float, float>> left;
+                    for (const auto &k : keep)
+                    {
+                        if (lo > k.first)
+                            left.push_back({k.first, std::min(k.second, lo)});
+                        if (hi < k.second)
+                            left.push_back({std::max(k.first, hi), k.second});
+                    }
+                    keep = left;
+                }
+                for (const auto &k : keep)
+                    if (k.second - k.first > 0.1f)
+                        g_holeEdges.push_back(alongX ? HoleEdge{k.first, at, k.second, at, 0.0f, out}
+                                                     : HoleEdge{at, k.first, at, k.second, out, 0.0f});
+            }
+        }
+        const uint32_t room = (kArea + kAreaSize - g_end) / kRecordBytes;
+        if (g_holeEdges.size() > room)
+            g_holeEdges.resize(room);
+        const uint32_t count = static_cast<uint32_t>(g_holeEdges.size());
+        for (uint32_t k = 0; k < count; ++k)
+        {
+            const HoleEdge &e = g_holeEdges[k];
+            const uint32_t r = g_end + k * kRecordBytes;
+            putFace(rdram, r, e.ax, e.az, e.bx, e.bz, e.nx, e.nz, static_cast<uint16_t>(kHoleNumber + static_cast<int>(k)),
+                    static_cast<uint16_t>(g_roofKind | stickInto(e.nx, e.nz)), kRoofPermissions, g_numbers.height,
+                    g_numbers.height + kRoofEdgeHigh);
+            Ps2FastWrite32(rdram, r + 0x48u, k + 1 < count ? r + kRecordBytes : 0u);
+        }
+        Ps2FastWrite32(rdram, kHolePair, count ? g_end : 0u);
+        Ps2FastWrite32(rdram, kHolePair + 4u, count ? g_end + (count - 1u) * kRecordBytes : 0u);
+        Ps2FastWrite32(rdram, kRoofList + 4u, count ? kHolePair : 0u);
+        Ps2FastWrite32(rdram, kRoofList + 8u, 0u);
+        std::cerr << "[cell] the roof's hole: " << boxes.size() << " panel" << (boxes.size() == 1 ? "" : "s") << " open, its rim "
+                  << count << " stretch" << (count == 1 ? "" : "es") << " of wall" << std::endl;
+        if (g_log)
+            for (const HoleEdge &e : g_holeEdges)
+                std::cerr << "[cell]   the hole's rim from (" << e.ax << ", " << e.az << ") to (" << e.bx << ", " << e.bz
+                          << ") facing (" << e.nx << ", " << e.nz << ")" << std::endl;
+    }
+    bool inHoleBox(float x, float z, float margin)
+    {
+        for (const std::array<float, 4> &b : g_holeBoxes)
+            if (x > b[0] - margin && x < b[1] + margin && z > b[2] - margin && z < b[3] + margin)
+                return true;
+        return false;
+    }
+    // over the hole, `margin` out from it (a negative margin: that far in from its rim, the open panels as one, so
+    // the seam between two open panels is open)
+    bool inHole(float x, float z, float margin)
+    {
+        if (margin >= 0.0f)
+            return inHoleBox(x, z, margin);
+        const float in = -margin;
+        return inHoleBox(x, z, 0.0f) && inHoleBox(x - in, z, 0.0f) && inHoleBox(x + in, z, 0.0f) &&
+               inHoleBox(x, z - in, 0.0f) && inHoleBox(x, z + in, 0.0f);
+    }
+    // the states of a move's two (the one doing it, the one receiving it): a running attack, a grapple, a running grab
+    bool inMove(uint32_t state)
+    {
+        return state == 17u || state == 18u || state == 37u || state == 38u || state == 41u || state == 42u;
+    }
+    // lying, or down (a fall through in the pose it lies in)
+    bool down(uint32_t state) { return state == 21u || state == 22u || state == 23u || state == 28u || state == 29u; }
+    void markFall(uint8_t *rdram, uint32_t f, bool slammed, const char *why);
+
+    void setState(uint8_t *rdram, uint32_t f, uint32_t state); // (below, with the door)
+    // the edge nearest (x, z) on the roof within `within`: the roof's own edge (the way down outward) or a hole's rim
+    // (the way down into the hole); a point on it, the way down and how far in from it
+    bool edgeNear(float x, float z, float within, float &ex, float &ez, float &nx, float &nz, float &dist, bool &hole)
+    {
+        bool found = false;
+        dist = within;
+        auto consider = [&](float ax, float az, float bx, float bz, float downX, float downZ, bool isHole) {
+            const float sx = bx - ax, sz = bz - az, len2 = sx * sx + sz * sz;
+            if (len2 < 1e-6f)
+                return;
+            const float t = ((x - ax) * sx + (z - az) * sz) / len2;
+            if (t < -0.02f || t > 1.02f)
+                return; // past the stretch's ends: another stretch's
+            const float in = (ax - x) * downX + (az - z) * downZ; // ahead to it along the way down
+            if (in < -1.0f || in > dist)
+                return;
+            const float c = std::clamp(t, 0.0f, 1.0f);
+            found = true, dist = in, hole = isHole, nx = downX, nz = downZ;
+            ex = ax + sx * c, ez = az + sz * c;
+        };
+        for (size_t i = 0, n = g_outline.size(); i < n; ++i)
+        {
+            const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+            const float sx = q.first - p.first, sz = q.second - p.second, len = std::sqrt(sx * sx + sz * sz);
+            consider(p.first, p.second, q.first, q.second, sz / len, -sx / len, false);
+        }
+        for (const HoleEdge &e : g_holeEdges)
+            consider(e.ax, e.az, e.bx, e.bz, -e.nx, -e.nz, true);
+        return found;
+    }
+    void startBalance(uint8_t *rdram, uint32_t f, uint32_t player, float ex, float ez, float nx, float nz, bool hole,
+                      const char *why, bool run)
+    {
+        // a run onto the edge: facing out over it (turned to it quickly, whichever way it faced as the run started);
+        // a stagger: as it faces, its back to the way down the other way round
+        const float facing = readFloat(rdram, f + kFacing) * 3.14159265f / 180.0f;
+        const bool backward = !run && std::sin(facing) * nx + std::cos(facing) * nz < 0.0f;
+        for (uint32_t clip : {kTeeter, kBalancing, kBackFromEdge, kTeeterBack, kBalancingBack, kForwardFromEdge, kFallFaceFirst,
+                              kFallBackward})
+            if (!vendetta_animations_cageClip(clip))
+                return; // the cell's balance clips not there: as before
+        Balance &b = g_balance[player];
+        b = Balance();
+        b.on = true, b.hole = hole, b.backward = backward, b.ex = ex, b.ez = ez, b.nx = nx, b.nz = nz;
+        b.turned = readFloat(rdram, f + kFacing);
+        g_runAtEdge[player] = RunAtEdge();
+        std::cerr << "[cell] balance: player " << player << " " << why << ": balancing " << (backward ? "(its back to it) " : "")
+                  << "at " << (hole ? "a hole's rim" : "the roof's edge")
+                  << " (state " << Ps2FastRead32(rdram, f + kState) << ", hips " << readFloat(rdram, f + kHips) << " "
+                  << readFloat(rdram, f + kHips + 8u) << ", the edge at " << ex << " " << ez << ", the way down " << nx
+                  << " " << nz << ")" << std::endl;
+        setState(rdram, f, kShakeState);
+    }
+    // each picture, a fighter on the roof: anyone running at an edge (an Irish whip's runner, or one running by itself
+    // and not stopped in time: state 8, its step +0x588, any of its steps, the stop's slide too), or one staggered by a
+    // strike near one, starts the balance; one balancing whose state changed (the game's: a hit or a grab) falls off or is let go
+    void balanceWatch(uint8_t *rdram, uint32_t f, uint32_t player, float x, float z)
+    {
+        Balance &b = g_balance[player];
+        const uint32_t state = Ps2FastRead32(rdram, f + kState);
+        if (b.on)
+        {
+            if (!g_onRoof[player])
+            {
+                b = Balance();
+                return;
+            }
+            if (state == kShakeState)
+                return;
+            if (state >= 34u && state <= 42u)
+            {
+                std::cerr << "[cell] balance: player " << player << " grabbed while balancing (state " << state
+                          << "): the grapple goes on" << std::endl;
+                b = Balance();
+                return;
+            }
+            // a strike (or anything else of the game's): knocked off
+            RoofFall &r = g_falls[player];
+            r = RoofFall();
+            r.pending = true, r.slammed = false, r.offEdge = !b.hole, r.pushed = true, r.backward = b.backward;
+            r.nx = b.nx, r.nz = b.nz;
+            std::cerr << "[cell] balance: player " << player << " hit while balancing (state " << state << "): falls "
+                      << (b.hole ? "through the hole" : "off the roof's edge") << std::endl;
+            b = Balance();
+            return;
+        }
+        if (!g_onRoof[player] || g_falls[player].pending || g_falls[player].on)
+        {
+            g_runAtEdge[player] = RunAtEdge();
+            return;
+        }
+        if (const RunAtEdge e = g_runAtEdge[player]; e.on)
+        {
+            startBalance(rdram, f, player, e.ex, e.ez, e.nx, e.nz, e.hole, "ran at an edge from right by it", true);
+            return;
+        }
+        float ex, ez, nx, nz, dist;
+        bool hole = false;
+        if (state == 8u)
+        {
+            const float sx = readFloat(rdram, f + kRunStep), sz = readFloat(rdram, f + kRunStep + 8u);
+            const float len = std::sqrt(sx * sx + sz * sz);
+            if (len > 1e-4f && edgeNear(x, z, g_numbers.balanceRunNear, ex, ez, nx, nz, dist, hole) &&
+                (sx * nx + sz * nz) / len > 0.6f)
+                startBalance(rdram, f, player, ex, ez, nx, nz, hole,
+                             (Ps2FastRead16(rdram, f + kRunKind) & kWhipped) ? "whipped onto an edge" : "ran onto an edge", true);
+        }
+        else if ((state == 16u || state == 19u) && edgeNear(x, z, g_numbers.balanceStaggerNear, ex, ez, nx, nz, dist, hole))
+            startBalance(rdram, f, player, ex, ez, nx, nz, hole, "staggered near an edge", false);
+    }
+
     void setState(uint8_t *rdram, uint32_t f, uint32_t state); // (below, with the door)
     void eachPicture(uint8_t *rdram, std::vector<vendetta_wallkeep::Fighter> &out)
     {
+        buildHole(rdram);
         for (int i = 0; i < 4; ++i)
         {
             const uint32_t f = fighterAt(i);
@@ -894,7 +1348,18 @@ namespace vendetta_cell_walls
                 shake = DoorShake();
             }
             roofHold(rdram, f);
+            balanceWatch(rdram, f, player, x, z);
+            if (g_onRoof[player] && !g_falls[player].pending && !g_falls[player].on && !g_holeBoxes.empty())
+            {
+                // over the hole, not in a move (the one receiving one falls when its slam lands, below in the sounds;
+                // a move that ends with it lying over the hole, or a knock that took it there, now)
+                const uint32_t state = Ps2FastRead32(rdram, f + kState);
+                if (!inMove(state) && state != kShakeState && inHole(x, z, -kHoleIn))
+                    markFall(rdram, f, down(state), down(state) ? "lying over the hole" : "over the hole");
+            }
+            runStop(rdram, f);
             trackSlamAir(rdram, f, player);
+            trackWall(rdram, f, player);
             // VENDETTA_CELLTEST_FALL=<seconds> (tests): that long into the fight, the panel under the first fighter
             // breaks as a slam would break it, and everyone on it falls through
             if (i == 0)
@@ -932,11 +1397,12 @@ namespace vendetta_cell_walls
             {
                 // the fall starts: off the roof (its shadow and sounds the floor's again), into state 102 (our fall)
                 RoofFall &r = g_falls[player];
-                r.pending = false, r.on = true, r.landed = false, r.speed = 0.0f, r.pictures = 0;
+                r.pending = false, r.on = true, r.landed = false, r.speed = r.pushed ? -g_numbers.balanceFallUp : 0.0f;
+                r.pictures = 0;
                 g_onRoof[player] = false;
                 setState(rdram, f, kShakeState);
-                std::cerr << "[cell] panels: player " << player << " falls through the roof (state "
-                          << Ps2FastRead32(rdram, f + 0x4Cu) << ", " << (r.slammed ? "the one slammed" : "standing on it")
+                std::cerr << "[cell] panels: player " << player << (r.offEdge ? " falls off the roof's edge (state " : " falls through the roof (state ")
+                          << Ps2FastRead32(rdram, f + 0x4Cu) << ", " << (r.slammed ? "the one slammed" : r.pushed ? "knocked off balancing" : "standing on it")
                           << ")" << std::endl;
             }
             if (g_trace)
@@ -959,6 +1425,8 @@ namespace vendetta_cell_walls
                           << Ps2FastRead16(rdram, f + kPlace) << std::dec << " hy " << readFloat(rdram, f + kHips + 4u)
                           << std::endl;
             }
+            if (g_onRoof[player] && g_balance[player].on)
+                continue; // balancing at the edge: placed by its own state, nearer the edge than a body is kept
             if (g_onRoof[player])
             {
                 // on the roof: held inside its edge (a body a move carries too); none of the cell's sides
@@ -1181,29 +1649,75 @@ namespace vendetta_cell_walls
             finish(rdram, ctx, f, 0u);
             return;
         }
+        if (r.pushed)
+        {
+            // knocked off balancing: facing as it balanced (the game's reaction may have turned it to the hitter), and
+            // first the hit (its fall's clip starts with it), held at the edge for cell.json's pictures
+            const float way = r.backward ? -1.0f : 1.0f;
+            const float facing = std::atan2(r.nx * way, r.nz * way) * 180.0f / 3.14159265f;
+            writeFloat(rdram, f + kFacing, facing);
+            writeFloat(rdram, f + kClipFacing, facing);
+            if (r.pictures <= static_cast<int>(g_numbers.balanceHit))
+            {
+                if (r.pictures == 1)
+                    finish(rdram, ctx, f, r.backward ? kFallBackward : kFallFaceFirst, 2u);
+                else
+                    ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+        }
         const float times = vendetta_cage::cageFile().numbers.fallGravity;
         r.speed += 9.8f * (22.0f / 1.85f) / 3600.0f * (times > 0.0f ? times : 1.0f);
         const float y = readFloat(rdram, f + kY);
-        if (y - r.speed > kMatHeight)
+        const float ground = r.offEdge ? 0.0f : kMatHeight; // the floor outside, or the ring's mat
+        // knocked off balancing: out over the drop as it falls (off the edge until the anchor is cell.json's distance
+        // past the cell's line; through a hole until it is well inside the hole)
+        float push = 0.0f;
+        if (r.pushed)
         {
-            moveBy(rdram, f, 0.0f, -r.speed, 0.0f);
-            if (r.pictures == 1 && !r.slammed)
+            const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
+            if (r.offEdge ? outsideBy(ax, az) < g_numbers.balanceFallOut : !inHole(ax, az, -3.0f))
+                push = g_numbers.balanceFallOutSpeed;
+        }
+        writeFloat(rdram, f + kClipFacing, readFloat(rdram, f + kFacing)); // (the falling pose's own left it unset)
+        if (y - r.speed > ground)
+        {
+            moveBy(rdram, f, r.nx * push, -r.speed, r.nz * push);
+            if (r.pictures == 1 && !r.slammed && !r.pushed)
                 finish(rdram, ctx, f, kFallingClip, 2u);
             else
                 ctx->pc = getRegU32(ctx, 31);
             return;
         }
-        // landed on the mat
-        moveBy(rdram, f, 0.0f, kMatHeight - y, 0.0f);
-        Ps2FastWrite16(rdram, f + kPlace,
-                       static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) | kInRing));
+        // landed: on the mat, or on the floor outside the cell (its side now the outside)
+        moveBy(rdram, f, r.nx * push, ground - y, r.nz * push);
+        if (r.offEdge)
+        {
+            Ps2FastWrite16(rdram, f + kPlace,
+                           static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kInRing | 0x100u)) | kOnFloor));
+            g_side[player] = 1;
+        }
+        else
+            Ps2FastWrite16(rdram, f + kPlace,
+                           static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) | kInRing));
         const float full = readFloat(rdram, f + kFullHealth), health = readFloat(rdram, f + kHealth);
         const float after = std::max(std::min(health, full * g_numbers.panelFallLeaves / 100.0f),
                                      health - full * g_numbers.panelFallDamage / 100.0f);
         writeFloat(rdram, f + kHealth, after);
         writeFloat(rdram, f + kLastHit, health - after);
-        std::cerr << "[cell] panels: player " << player << " lands in the ring after " << r.pictures << " pictures, health "
+        std::cerr << "[cell] panels: player " << player << (r.offEdge ? " lands on the floor outside after " : " lands in the ring after ")
+                  << r.pictures << " pictures, health "
                   << health << " -> " << after << " (of " << full << ")" << std::endl;
+        if (r.pushed)
+        {
+            // its fall's clip ends in the game's own lying pose (face down after the face-first fall, up after the
+            // backward), at this anchor and facing: the game's lying takes over from it
+            lieDown(rdram, f, r.backward ? 51u : 52u);
+            r = RoofFall();
+            r.lying = true;
+            finish(rdram, ctx, f, 0u);
+            return;
+        }
         if (r.slammed)
         {
             const uint32_t played = Ps2FastRead32(rdram, f + kPlayEnding);
@@ -1218,6 +1732,54 @@ namespace vendetta_cell_walls
         finish(rdram, ctx, f, kLandingClip, 0u);
     }
 
+    // The balance in state 102, each picture: placed facing the way down, the feet cell.json's distance from the edge,
+    // 326C (teetering, blended in), then 326D (balancing, once), then 326E (back from the edge) and standing. A hit or a grab changes the state (the game's): balanceWatch sees it.
+    void balanceState(uint8_t *rdram, R5900Context *ctx, uint32_t f, uint32_t player)
+    {
+        Balance &b = g_balance[player];
+        ++b.pictures;
+        const float way = b.backward ? -1.0f : 1.0f; // facing the way down, or with its back to it
+        const float facing = std::atan2(b.nx * way, b.nz * way) * 180.0f / 3.14159265f;
+        // turned to it at cell.json's "the balance: the turn to the edge (degrees a picture)"
+        float off = std::remainder(facing - b.turned, 360.0f);
+        const float turn = std::max(g_numbers.balanceTurn, 1.0f);
+        b.turned = std::fabs(off) <= turn ? facing : b.turned + (off > 0.0f ? turn : -turn);
+        writeFloat(rdram, f + kFacing, b.turned);
+        if (b.step == 0 || b.turned != facing || off != 0.0f)
+            writeFloat(rdram, f + kClipFacing, b.turned);
+        if (b.step == 0)
+        {
+            const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
+            const float by = (b.ex - ax) * b.nx + (b.ez - az) * b.nz - g_numbers.balanceFeet;
+            moveBy(rdram, f, b.nx * by, 0.0f, b.nz * by);
+            b.step = 1;
+            finish(rdram, ctx, f, b.backward ? kTeeterBack : kTeeter, 2u);
+            return;
+        }
+        if (readFloat(rdram, f + kRemaining) > 0.0f)
+        {
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        if (b.step == 1)
+        {
+            b.step = 2;
+            finish(rdram, ctx, f, b.backward ? kBalancingBack : kBalancing, 0u);
+            return;
+        }
+        if (b.step == 2)
+        {
+            b.step = 3;
+            std::cerr << "[cell] balance: player " << player << " steps " << (b.backward ? "forward" : "back")
+                      << " from the edge (not hit in " << b.pictures / 60.0f << " s)" << std::endl;
+            finish(rdram, ctx, f, b.backward ? kForwardFromEdge : kBackFromEdge, 2u);
+            return;
+        }
+        b = Balance();
+        setState(rdram, f, kStanding);
+        finish(rdram, ctx, f, 0u);
+    }
+
     // state 102 in a cell match, each picture: the door's shake (the grab, shaking with the bar, letting go)
     void doorState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
@@ -1227,6 +1789,11 @@ namespace vendetta_cell_walls
         if (g_falls[player].on)
         {
             roofFallState(rdram, ctx, fighter, player);
+            return;
+        }
+        if (g_balance[player].on)
+        {
+            balanceState(rdram, ctx, fighter, player);
             return;
         }
         if (vendetta_cage::cellClimbState(rdram, ctx, runtime))
@@ -1513,11 +2080,24 @@ namespace vendetta_cell_walls
                                {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
                                 0.0f, 60.0f},
                                {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f},
+                               {"computer: a door shaker not close: the chance it goes to the door", &g_numbers.cpuDoorGo, 0.0f, 1.0f},
+                               {"computer: a climber: the chance it climbs too, in place of shaking", &g_numbers.cpuClimbToo, 0.0f, 1.0f},
+                               {"computer: runs on the roof: the opponent in from the edge", &g_numbers.cpuRunIn, 0.0f, 100.0f},
+                               {"computer: runs on the roof: open roof past the opponent", &g_numbers.cpuRunPast, 0.0f, 200.0f},
+                               {"computer: runs on the roof: a missed run stops from the edge", &g_numbers.cpuRunStop, 0.0f, 100.0f},
                                {"the roof's panels: slams a stage", &g_numbers.panelSlams, 1.0f, 100.0f},
                                {"the roof's panels: clear air under a body slammed", &g_numbers.panelAir, 0.0f, 100.0f},
                                {"the roof's panels: a fall through, damage", &g_numbers.panelFallDamage, 0.0f, 100.0f},
                                {"the roof's panels: a fall through leaves at least", &g_numbers.panelFallLeaves, 0.0f, 100.0f},
-                               {"the roof's panels: a fall through, seconds down", &g_numbers.panelFallDown, 0.0f, 60.0f}};
+                               {"the roof's panels: a fall through, seconds down", &g_numbers.panelFallDown, 0.0f, 60.0f},
+                               {"the balance: a run starts it this near an edge", &g_numbers.balanceRunNear, 0.0f, 60.0f},
+                               {"the balance: a stagger starts it this near an edge", &g_numbers.balanceStaggerNear, 0.0f, 60.0f},
+                               {"the balance: the feet from the edge", &g_numbers.balanceFeet, 0.0f, 20.0f},
+                               {"the balance: a fall off the roof's edge lands this far out", &g_numbers.balanceFallOut, 0.0f, 14.0f},
+                               {"the balance: knocked off, up at the start", &g_numbers.balanceFallUp, 0.0f, 5.0f},
+                               {"the balance: knocked off, out a picture", &g_numbers.balanceFallOutSpeed, 0.0f, 5.0f},
+                               {"the balance: knocked off, the hit before the fall (pictures)", &g_numbers.balanceHit, 0.0f, 120.0f},
+                               {"the balance: the turn to the edge (degrees a picture)", &g_numbers.balanceTurn, 1.0f, 180.0f}};
         if (const vendetta_mods::Json *numbers = root.find("numbers"); numbers && numbers->isObject())
             for (const auto &[key, value] : numbers->members)
             {
@@ -1554,24 +2134,25 @@ namespace
     vendetta_cage::CageFile g_clipValues; // the cell's own animations' values (cell.json)
     std::set<std::string> g_borrowedValues; // the cage's animations the cell gives its own values (cell.json)
     vendetta_cell::RoofSounds g_roofSounds;  // cell.json's "roof sounds"
+    vendetta_cell::WallSounds g_wallSounds;  // cell.json's "wall sounds"
 
     // a list of the cage's recordings by name (names as cage.json's "custom sounds" keeps them: in capitals)
     void readNames(const vendetta_mods::Json &root, const char *key, std::vector<std::string> &names,
-                   std::vector<std::string> &skipped)
+                   std::vector<std::string> &skipped, const char *section = "roof sounds")
     {
         const vendetta_mods::Json *list = root.find(key);
         if (!list)
             return;
         if (!list->isArray())
         {
-            skipped.push_back(std::string("\"roof sounds\" \"") + key + "\" (not a list)");
+            skipped.push_back(std::string("\"") + section + "\" \"" + key + "\" (not a list)");
             return;
         }
         for (const vendetta_mods::Json &name : list->items)
         {
             if (!name.isString() || name.text.empty())
             {
-                skipped.push_back(std::string("\"roof sounds\" \"") + key + "\": an entry that is not a name");
+                skipped.push_back(std::string("\"") + section + "\" \"" + key + "\": an entry that is not a name");
                 continue;
             }
             std::string upper = name.text;
@@ -1587,6 +2168,7 @@ void vendetta_cell::readClipValues()
     g_clipValues = vendetta_cage::CageFile{};
     g_borrowedValues.clear();
     g_roofSounds = RoofSounds{};
+    g_wallSounds = WallSounds{};
     const std::filesystem::path path = cellFolder() / "cell.json";
     std::ifstream in(path, std::ios::binary);
     if (!in)
@@ -1615,6 +2197,13 @@ void vendetta_cell::readClipValues()
         else
             skipped.push_back("\"roof sounds\" (not an object)");
     }
+    if (const vendetta_mods::Json *wall = root.find("wall sounds"))
+    {
+        if (wall->isObject())
+            readNames(*wall, "in place of a hit into the wall", g_wallSounds.hit, skipped, "wall sounds");
+        else
+            skipped.push_back("\"wall sounds\" (not an object)");
+    }
     // a name the cage's recordings lack: said once here, never played
     const std::map<std::string, uint32_t> &recorded = vendetta_cage::customSoundIds();
     for (const std::vector<std::string> *list :
@@ -1622,16 +2211,29 @@ void vendetta_cell::readClipValues()
         for (const std::string &name : *list)
             if (recorded.find(name) == recorded.end())
                 skipped.push_back("\"roof sounds\": \"" + name + "\" (no such recording in cage.json's \"custom sounds\")");
+    for (const std::string &name : g_wallSounds.hit)
+        if (recorded.find(name) == recorded.end())
+            skipped.push_back("\"wall sounds\": \"" + name + "\" (no such recording in cage.json's \"custom sounds\")");
     for (const std::string &s : skipped)
         std::cerr << "[cell] cell.json: " << s << " not used" << std::endl;
     std::cerr << "[cell] cell.json: its animations' sounds for " << g_clipValues.sounds.size() << ", moments for "
               << g_clipValues.ropeBends.size() << ", speeds for " << g_clipValues.speeds.size() << ", "
               << g_clipValues.loops.size() << " looping; the cage's played with the cell's values: "
               << g_borrowedValues.size() << "; the roof's sounds: " << g_roofSounds.onStep.size() << " on a step, "
-              << g_roofSounds.onStomp.size() << " on a stomp, " << g_roofSounds.slam.size() << " for a slam" << std::endl;
+              << g_roofSounds.onStomp.size() << " on a stomp, " << g_roofSounds.slam.size() << " for a slam"
+              << "; the wall's: " << g_wallSounds.hit.size() << " for a hit into it" << std::endl;
 }
 
 const vendetta_cell::RoofSounds &vendetta_cell::roofSounds() { return g_roofSounds; }
+
+const vendetta_cell::WallSounds &vendetta_cell::wallSounds() { return g_wallSounds; }
+
+bool vendetta_cell::hitCellWall(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    const uint32_t wall = g_lastWall[Ps2FastRead32(rdram, fighter + kPlayer) & 3u];
+    return wall != 0u && wall >= g_firstInner && wall < g_firstRoof; // the inner faces, then the outer, the door's last
+}
 
 const vendetta_cage::CageFile &vendetta_cell::clipValues() { return g_clipValues; }
 
@@ -1666,6 +2268,10 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     std::fill(std::begin(g_panelHits), std::end(g_panelHits), 0);
     std::fill(std::begin(g_slamAir), std::end(g_slamAir), SlamAir());
     std::fill(std::begin(g_falls), std::end(g_falls), RoofFall());
+    std::fill(std::begin(g_lastWall), std::end(g_lastWall), 0u);
+    g_holeBoxes.clear(), g_holeEdges.clear(), g_holeMask = -1;
+    std::fill(std::begin(g_balance), std::end(g_balance), Balance());
+    std::fill(std::begin(g_runAtEdge), std::end(g_runAtEdge), RunAtEdge());
     if (const char *v = std::getenv("VENDETTA_CELLTEST_PANELS"))
     {
         int q = 0;
@@ -1716,6 +2322,134 @@ void vendetta_cell::panelBroke(uint8_t *rdram, int panel, uint32_t slammed)
     }
 }
 
+void vendetta_cell_walls::markFall(uint8_t *rdram, uint32_t f, bool slammed, const char *why)
+{
+    const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
+    if (!g_onRoof[player] || g_falls[player].on || g_falls[player].pending)
+        return;
+    g_falls[player].pending = true;
+    g_falls[player].slammed = slammed;
+    std::cerr << "[cell] panels: player " << player << " into the hole (" << why << ", state "
+              << Ps2FastRead32(rdram, f + kState) << ", hips " << readFloat(rdram, f + kHips) << " "
+              << readFloat(rdram, f + kHips + 8u) << ")" << std::endl;
+}
+
+const std::vector<std::array<float, 4>> &vendetta_cell::holeBoxes() { return vendetta_cell_walls::g_holeBoxes; }
+
+bool vendetta_cell::overHole(float x, float z, float margin) { return vendetta_cell_walls::inHole(x, z, margin); }
+
+bool vendetta_cell::holeBetween(float ax, float az, float bx, float bz, float margin)
+{
+    for (const std::array<float, 4> &b : vendetta_cell_walls::g_holeBoxes)
+    {
+        // the segment against the box grown by margin (slabs)
+        const float lo[2] = {b[0] - margin, b[2] - margin}, hi[2] = {b[1] + margin, b[3] + margin};
+        const float o[2] = {ax, az}, d[2] = {bx - ax, bz - az};
+        float t0 = 0.0f, t1 = 1.0f;
+        bool miss = false;
+        for (int k = 0; k < 2 && !miss; ++k)
+        {
+            if (std::fabs(d[k]) < 1e-6f)
+            {
+                miss = o[k] <= lo[k] || o[k] >= hi[k];
+                continue;
+            }
+            float a = (lo[k] - o[k]) / d[k], c = (hi[k] - o[k]) / d[k];
+            if (a > c)
+                std::swap(a, c);
+            t0 = std::max(t0, a), t1 = std::min(t1, c);
+            miss = t0 >= t1;
+        }
+        if (!miss)
+            return true;
+    }
+    return false;
+}
+
+bool vendetta_cell::holeDetour(float x, float z, float gx, float gz, float margin, float &wx, float &wz)
+{
+    using namespace vendetta_cell_walls;
+    // a line this far clear of the hole passes it (the rim holds a body 4.5 out); here and the goal first put just
+    // clear of that (one at the rim is reached along it), each out through the nearest side of a box it is near
+    constexpr float pass = 5.0f;
+    if (g_holeBoxes.empty())
+        return false;
+    auto clear = [&](float &px, float &pz) {
+        for (int round = 0; round < 3; ++round)
+            for (const std::array<float, 4> &b : g_holeBoxes)
+            {
+                const float m = pass + 0.5f;
+                if (px <= b[0] - m || px >= b[1] + m || pz <= b[2] - m || pz >= b[3] + m)
+                    continue;
+                const float out[4] = {px - (b[0] - m), (b[1] + m) - px, pz - (b[2] - m), (b[3] + m) - pz};
+                const int k = static_cast<int>(std::min_element(out, out + 4) - out);
+                if (k == 0)
+                    px = b[0] - m;
+                else if (k == 1)
+                    px = b[1] + m;
+                else if (k == 2)
+                    pz = b[2] - m;
+                else
+                    pz = b[3] + m;
+            }
+    };
+    clear(x, z);
+    clear(gx, gz);
+    if (!holeBetween(x, z, gx, gz, pass))
+        return false;
+    // the shortest way round: the broken panels' corners, margin out (those not over the hole), with here and the goal;
+    // two in sight of each other joined; the first corner of the shortest way (Dijkstra over at most 34 places)
+    std::vector<std::pair<float, float>> at{{x, z}, {gx, gz}};
+    for (const std::array<float, 4> &b : g_holeBoxes)
+        for (int c = 0; c < 4; ++c)
+        {
+            const float cx = c & 1 ? b[1] + margin : b[0] - margin, cz = c & 2 ? b[3] + margin : b[2] - margin;
+            if (!inHole(cx, cz, pass))
+                at.push_back({cx, cz});
+        }
+    const size_t n = at.size();
+    std::vector<float> dist(n, 1e30f);
+    std::vector<int> from(n, -1);
+    std::vector<bool> done(n, false);
+    dist[0] = 0.0f;
+    for (size_t round = 0; round < n; ++round)
+    {
+        size_t u = n;
+        for (size_t i = 0; i < n; ++i)
+            if (!done[i] && dist[i] < 1e29f && (u == n || dist[i] < dist[u]))
+                u = i;
+        if (u == n || u == 1)
+            break;
+        done[u] = true;
+        for (size_t v = 0; v < n; ++v)
+        {
+            if (done[v] || holeBetween(at[u].first, at[u].second, at[v].first, at[v].second, pass))
+                continue;
+            const float d = dist[u] + std::hypot(at[v].first - at[u].first, at[v].second - at[u].second);
+            if (d < dist[v])
+                dist[v] = d, from[v] = static_cast<int>(u);
+        }
+    }
+    if (from[1] < 0)
+        return false; // no way round: straight on (the rim holds it)
+    int step = 1;
+    while (from[step] != 0)
+        step = from[step];
+    wx = at[step].first, wz = at[step].second;
+    return true;
+}
+
+bool vendetta_cell::balancing(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    return g_balance[Ps2FastRead32(rdram, fighter + kPlayer) & 3u].on;
+}
+
+void vendetta_cell::fallIntoHole(uint8_t *rdram, uint32_t fighter, const char *why)
+{
+    vendetta_cell_walls::markFall(rdram, fighter, true, why);
+}
+
 bool vendetta_cell::shakingDoor(uint8_t *rdram, uint32_t fighter)
 {
     using namespace vendetta_cell_walls;
@@ -1756,7 +2490,12 @@ uint32_t vendetta_cell::walls(uint8_t *rdram, uint32_t fighter, uint32_t gameLis
     if (!g_on || list == 0u || gameList - kGameFloorLists >= 0x40u)
         return list;
     if (g_onRoof[Ps2FastRead32(rdram, fighter + kPlayer) & 3u] && g_firstRoof)
-        return kRoofList; // the roof's edge only (nothing else reaches up there)
+    {
+        // the roof's edge only (nothing else reaches up there), and the hole's rim; not the rim for one receiving a move
+        // (a grapple's, a running grab's, a running attack's: their moves ask for the push too), so a slam can land it in
+        const uint32_t state = Ps2FastRead32(rdram, fighter + kState);
+        return state == 38u || state == 42u || state == 18u ? kRoofEdgeList : kRoofList;
+    }
     return sideList(rdram, list, sideOf(rdram, fighter));
 }
 
@@ -2169,7 +2908,26 @@ bool vendetta_cell::roofEdgePlace(float x, float z, float &gx, float &gz, float 
         if (len < 1.0f)
             continue;
         const float ox = dz / len, oz = -dx / len;
-        const float t = std::clamp(((x - p.first) * dx + (z - p.second) * dz) / (len * len), 0.2f, 0.8f);
+        float t = std::clamp(((x - p.first) * dx + (z - p.second) * dz) / (len * len), 0.2f, 0.8f);
+        // never over the door (the door's frame stops a climber going lower there): the nearest place along the edge
+        // clear of it
+        auto overTheDoor = [&](float s) {
+            if (g_door < 0)
+                return false;
+            float u, v;
+            doorPlace(p.first + dx * s, p.second + dz * s, u, v);
+            return u >= -kDoorBodyRoom - 2.0f && u <= g_doorWidth + kDoorBodyRoom + 2.0f && std::fabs(v) <= 10.0f;
+        };
+        if (overTheDoor(t))
+        {
+            float clear = -1.0f;
+            for (float s = 0.2f; s <= 0.8f; s += 0.005f)
+                if (!overTheDoor(s) && (clear < 0.0f || std::fabs(s - t) < std::fabs(clear - t)))
+                    clear = s;
+            if (clear < 0.0f)
+                continue;
+            t = clear;
+        }
         const float ex = p.first + dx * t, ez = p.second + dz * t;
         const float d = (ex - x) * (ex - x) + (ez - z) * (ez - z);
         if (d < best)

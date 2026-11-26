@@ -881,28 +881,78 @@ namespace vendetta_cage_draw
         renderer->setHostImage(kRoofShadowImage, kMask, kMask, std::move(rgba));
         packet.ad(0x71u, 0x3FFFu);                                                        // made now
         packet.ad(0x71u, uint64_t(kShadowPictureTbp) | (uint64_t(kRoofShadowImage) << 32)); // bound at 0x2C00
-        // the layer
+        // the layer: the roof's outline, less the hole a broken panel left (nothing to lie on there): the outline cut by
+        // the holes' sides into pieces (each convex: the outline clipped to a box between two cuts each way), each laid
+        // unless it is over the hole
         float a[16], e[16];
         for (int i = 0; i < 16; ++i)
             a[i] = readF(rdram, kShadowCamera + 4u * i), e[i] = readF(rdram, kShadowBox + 4u * i);
         const std::vector<std::pair<float, float>> corners = vendetta_cell::outline(g_sides);
-        Piece piece;
-        piece.n = static_cast<int>(std::min<size_t>(corners.size(), 8u));
-        piece.roof = true;
+        if (corners.size() < 3u)
+            return;
         const float y = vendetta_cell::roofHeight() + kRoofShadowLift;
-        for (int i = 0; i < piece.n; ++i)
-        {
-            const float x = corners[i].first, z = corners[i].second;
+        auto pointAt = [&](float x, float z) {
             float q[4], r[4];
             for (int j = 0; j < 4; ++j)
                 q[j] = ((x * a[j] + y * a[4 + j]) + z * a[8 + j]) + a[12 + j];
             for (int j = 0; j < 4; ++j)
                 r[j] = ((q[0] * e[j] + q[1] * e[4 + j]) + q[2] * e[8 + j]) + q[3] * e[12 + j];
             const float w = r[3] != 0.0f ? r[3] : 1.0f;
-            piece.p[i] = Point{x, y, z, r[0] / w, r[1] / w};
-        }
-        if (piece.n < 3)
+            return Point{x, y, z, r[0] / w, r[1] / w};
+        };
+        std::vector<float> cutsX{-1e6f, 1e6f}, cutsZ{-1e6f, 1e6f};
+        for (const std::array<float, 4> &b : vendetta_cell::holeBoxes())
+            cutsX.push_back(b[0]), cutsX.push_back(b[1]), cutsZ.push_back(b[2]), cutsZ.push_back(b[3]);
+        std::sort(cutsX.begin(), cutsX.end()), std::sort(cutsZ.begin(), cutsZ.end());
+        std::vector<Piece> layer;
+        for (size_t i = 0; i + 1 < cutsX.size(); ++i)
+            for (size_t k = 0; k + 1 < cutsZ.size(); ++k)
+            {
+                const float x0 = cutsX[i], x1 = cutsX[i + 1], z0 = cutsZ[k], z1 = cutsZ[k + 1];
+                if (x1 - x0 < 0.01f || z1 - z0 < 0.01f || vendetta_cell::overHole((x0 + x1) * 0.5f, (z0 + z1) * 0.5f))
+                    continue;
+                // the outline clipped to the box, one side at a time
+                std::vector<std::pair<float, float>> poly = corners;
+                for (int side = 0; side < 4 && poly.size() >= 3u; ++side)
+                {
+                    auto inside = [&](const std::pair<float, float> &p) {
+                        return side == 0 ? p.first >= x0 : side == 1 ? p.first <= x1 : side == 2 ? p.second >= z0 : p.second <= z1;
+                    };
+                    auto meet = [&](const std::pair<float, float> &p, const std::pair<float, float> &q) {
+                        const float at = side == 0 ? x0 : side == 1 ? x1 : side == 2 ? z0 : z1;
+                        const float pv = side < 2 ? p.first : p.second, qv = side < 2 ? q.first : q.second;
+                        const float t = (at - pv) / (qv - pv);
+                        return std::pair<float, float>{p.first + (q.first - p.first) * t, p.second + (q.second - p.second) * t};
+                    };
+                    std::vector<std::pair<float, float>> next;
+                    for (size_t c = 0; c < poly.size(); ++c)
+                    {
+                        const auto &p = poly[c], &q = poly[(c + 1) % poly.size()];
+                        if (inside(p))
+                            next.push_back(p);
+                        if (inside(p) != inside(q))
+                            next.push_back(meet(p, q));
+                    }
+                    poly = std::move(next);
+                }
+                if (poly.size() < 3u)
+                    continue;
+                // up to 8 corners a piece: a larger one laid as a fan
+                for (size_t start = 1; start + 1 < poly.size(); start += 6)
+                {
+                    Piece piece;
+                    piece.roof = true;
+                    piece.n = 0;
+                    piece.p[piece.n++] = pointAt(poly[0].first, poly[0].second);
+                    for (size_t c = start; c < poly.size() && piece.n < 8; ++c)
+                        piece.p[piece.n++] = pointAt(poly[c].first, poly[c].second);
+                    if (piece.n >= 3)
+                        layer.push_back(piece);
+                }
+            }
+        if (layer.empty())
             return;
+        const Piece &piece = layer.front();
         constexpr uint64_t kShadowPicture = uint64_t(kShadowPictureTbp) | (4ull << 14) | (8ull << 26) | (8ull << 30) |
                                             (1ull << 34); // TEX0: TBW 4, PSMCT32, 256 x 256, TCC, MODULATE
         packet.ad(0x4Fu, 0x1'00000080ull); // ZBUF_2: not written
@@ -910,7 +960,8 @@ namespace vendetta_cage_draw
         packet.ad(0x15u, 0x60ull);         // TEX1_2: linear
         packet.ad(0x07u, kShadowPicture);  // TEX0_2
         const float black[3] = {full || red ? 128.0f : 0.0f, 0.0f, 0.0f};
-        polygon(packet, piece, black, full ? 96 : red ? 128 : 48);
+        for (const Piece &p : layer)
+            polygon(packet, p, black, full ? 96 : red ? 128 : 48);
         packet.ad(0x71u, uint64_t(kShadowPictureTbp)); // unbound: the game's own picture there again
         packet.ad(0x09u, 0ull);                         // CLAMP_2: repeat, as this draw had it
         static int told = 0;
@@ -1158,6 +1209,16 @@ int vendetta_cage::cellPanelAt(float x, float z)
         if (x >= m.panelBox[q][0] && x <= m.panelBox[q][1] && z >= m.panelBox[q][2] && z <= m.panelBox[q][3])
             return q;
     return -1;
+}
+
+bool vendetta_cage::cellPanelBox(int q, float &x0, float &x1, float &z0, float &z1)
+{
+    using namespace vendetta_cage_draw;
+    const Model &m = g_cellModels[vendetta_ring::activeSides() == 6 ? 1 : 0];
+    if (!m.ok || q < 0 || q >= m.panels || q >= 8)
+        return false;
+    x0 = m.panelBox[q][0], x1 = m.panelBox[q][1], z0 = m.panelBox[q][2], z1 = m.panelBox[q][3];
+    return x1 > x0 && z1 > z0;
 }
 
 void vendetta_cage::cellDoorBroken(bool broken)

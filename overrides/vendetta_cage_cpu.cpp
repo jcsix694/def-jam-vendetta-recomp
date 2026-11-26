@@ -33,7 +33,12 @@
 //   toward it, cross: the door's own shake then runs, the taps by cpuTap). Shut out (outside, the door shut) it waits
 //   by the door. When nothing is between them any more (for kCellClearPictures) the game's thinker has it back.
 // - An opponent on the cell's wall that can be shaken: by the cage's chances (a roll a second, the watch's most) the
-//   computer goes to the strip below it (by the door from inside), the stick into the wall and cross: the cell's shake.
+//   computer goes for it, and chooses once a climb by cell.json's "computer: a climber: the chance it climbs too, in
+//   place of shaking": it goes to the strip below the climber (by the door from inside), the stick into the wall and
+//   cross: the cell's shake; or it climbs too, from the place to climb nearest itself on the strip outside (from inside,
+//   out by the door), not near the climber (the user, 2026-11-26: "if the computer decides to climb up the cell, they
+//   dont need to walk near the player climbing and climb near them, they should be able to climb to the nearest cell
+//   wall"); the climber up on the roof first, it goes on up after it; the climber off the wall below the roof, it stops.
 //   One on the wall that can't be shaken (getting on, on the cell's top): it waits below.
 // - The roof (stage 5b-3): with its opponent standing on the cell's roof, after a moment (cell.json's "computer: seconds
 //   before following its opponent up") it walks to the nearest place on the strip outside to climb from
@@ -44,11 +49,18 @@
 //   fights (FUN_0010fcf0's actions of the ring and the apron turned into waits for a fighter on the roof; its pin try
 //   let through, vendetta_cell.cpp); an opponent climbing up, it waits; with none on the roof it waits a little (longer
 //   if it came up alone), walks to the roof's edge nearest its opponent (vendetta_cell::roofEdgePlace), the stick out
-//   through it and triangle: the climb down, holding down to the rope hold and letting go.
+//   through it and triangle: the climb down, holding down to the rope hold and letting go. With a hole in the roof (a
+//   broken panel) between it and where it goes (its opponent up there, the edge to climb down), it walks round the
+//   hole by its nearest corner (vendetta_cell::holeDetour), then the game's thinker again.
 // - An opponent shaking the door on its side of the wall: the game's thinker takes state 102 for a taunt (class 0xA)
 //   and mostly waits, circles or taunts back; after a moment (cell.json's "computer: seconds before going at its
-//   opponent shaking the door") the computer is started on the game's own actions at it: in the ring, 45 (out after
-//   it); on the floor, 10 / 11 (a weak / strong grab, each walking in) or 9 (a hard strike) when close.
+//   opponent shaking the door") a computer on the floor close to the shaker goes at it with the game's own actions:
+//   10 / 11 (a weak / strong grab, each walking in) or 9 (a hard strike). Not close (in the ring, or on the floor
+//   farther off) it makes its own choice once a shake, by "computer: a door shaker not close: the chance it goes to
+//   the door": it goes to the door (in the ring 45, out after it; on the floor our walk; then, close, the grab or the
+//   strike), or it waits, left to the game's thinker. (The user, 2026-11-25: "if they are right near them, then they
+//   can grapple/hit them. but if they are in the ring they can do what they want, either wait or go to the door";
+//   the floor farther off: "treat it like the ring".)
 // - In state 102 (shaking the door or a climber) the brain presses nothing: those states make a computer's taps.
 // - Throws into the cage: the computer's lock-up (action 12) never presses triangle; its Irish whip is circle, pressed
 //   when its 18 pictures are up. FUN_00107410 (the brain's buttons copied to the fighter's pad words) is wrapped: for
@@ -538,6 +550,9 @@ namespace vendetta_cage_cpu
         float sinceShakeRoll = 0.0f, watching = 0.0f, watchLimit = -1.0f, pictures = 0.0f;
         float doorWatch = 0.0f, doorWait = -1.0f; // an opponent shaking the door: watched so long, the moment to go
         bool doorGoing = false;   // walking (our action 16, round the ring on the floor) to the door's shaker
+        int doorChoice = -1;      // not close to the shaker: -1 not chosen yet this shake, 0 waits, 1 goes to the door
+        bool hitOff = false;      // its strike started at an opponent balancing at an edge (once a balance)
+        uint32_t climbChoice = 0; // the climber it has chosen for (shake or climb too), until no one is on the wall
         int told = -1;            // the last way said in the log
         // the roof (stage 5b-3)
         int climb = 0;            // kFollowUp / kClimbAlone: going to climb the cell; kClimbDown: off the roof
@@ -550,7 +565,7 @@ namespace vendetta_cage_cpu
         int climbTurn = 0, climbLeg = 0;
     };
     CellCpu g_cellCpu[4];
-    enum CellClimb { kNoClimb = 0, kFollowUp = 1, kClimbAlone = 2, kClimbDown = 3 };
+    enum CellClimb { kNoClimb = 0, kFollowUp = 1, kClimbAlone = 2, kClimbDown = 3, kClimbToo = 4 };
 
     bool cellLog()
     {
@@ -621,6 +636,8 @@ namespace vendetta_cage_cpu
     }
 
     // ---- the roof (stage 5b-3)
+    constexpr float kHoleWay = 8.0f; // its way round a hole in the roof: this far out from the hole's corners
+    constexpr float kHitOffReach = 8.5f; // near enough to an opponent balancing at an edge for its strike (bodies stop about 7 apart)
     float pictureSeconds(float seconds, bool spread)
     {
         return seconds * 60.0f * (spread ? std::uniform_real_distribution<float>(0.5f, 1.5f)(g_random) : 1.0f);
@@ -724,6 +741,42 @@ namespace vendetta_cage_cpu
                 c.hadCompany = true, c.roofWait = 0.0f, c.roofWaitLimit = -1.0f;
                 if (c.climb == kClimbDown)
                     c.climb = kNoClimb, say("stays on the roof: an opponent is up here");
+                // an opponent balancing at an edge: walk to it (round a hole) and a hard strike (the game's 9): knocked off
+                if (standing && vendetta_cell::balancing(rdram, up))
+                {
+                    const float ux = readFloat(rdram, up + kHips), uz = readFloat(rdram, up + kHips + 8u);
+                    const float dx = ux - hx, dz = uz - hz;
+                    if (!c.hitOff && dx * dx + dz * dz > kHitOffReach * kHitOffReach)
+                    {
+                        float wx = 0.0f, wz = 0.0f;
+                        const bool round = vendetta_cell::holeDetour(hx, hz, ux, uz, kHoleWay, wx, wz);
+                        own(bitsToward(round ? wx - hx : dx, round ? wz - hz : dz), 0u);
+                        if (c.told != 23)
+                            say("goes to knock player " + std::to_string(indexOf(up)) + " off the edge"), c.told = 23;
+                        return true;
+                    }
+                    if (!c.hitOff)
+                    {
+                        c.hitOff = true, c.on = false, c.told = -1;
+                        Ps2FastWrite32(rdram, f + kTarget, up);
+                        startAction(rdram, brain, f, 9u);
+                        say("strikes at player " + std::to_string(indexOf(up)) + " balancing at the edge");
+                        return true;
+                    }
+                }
+                else
+                    c.hitOff = false;
+                // the hole between them: round it first (the thinker would walk straight into its rim)
+                float wx = 0.0f, wz = 0.0f;
+                if (standing && vendetta_cell::holeDetour(hx, hz, readFloat(rdram, up + kHips),
+                                                          readFloat(rdram, up + kHips + 8u), kHoleWay, wx, wz))
+                {
+                    if (c.told != 22)
+                        say("walks round the hole toward player " + std::to_string(indexOf(up)) + ", by " + place(wx, wz)),
+                            c.told = 22;
+                    own(bitsToward(wx - hx, wz - hz), 0u);
+                    return true;
+                }
                 // (our action 16 may be left from the walk to the wall: the climb's state took over from it)
                 if (c.on || Ps2FastRead32(rdram, brain + kAction) == kOwnAction)
                 {
@@ -780,8 +833,11 @@ namespace vendetta_cage_cpu
                 own(0u, 0u);
                 return true;
             }
-            const float dx = c.gx - hx, dz = c.gz - hz;
-            if (dx * dx + dz * dz > 2.0f * 2.0f)
+            float dx = c.gx - hx, dz = c.gz - hz;
+            float wx = 0.0f, wz = 0.0f;
+            if (vendetta_cell::holeDetour(hx, hz, c.gx, c.gz, kHoleWay, wx, wz))
+                dx = wx - hx, dz = wz - hz; // round the hole first
+            if (dx * dx + dz * dz > 2.0f * 2.0f || (dx != c.gx - hx || dz != c.gz - hz))
                 own(bitsToward(dx, dz), 0u);
             else
                 own(bitsToward(c.nx, c.nz), std::fmod(c.climbPictures, 8.0f) < step ? kTriangle : 0u); // out through the edge
@@ -796,6 +852,14 @@ namespace vendetta_cage_cpu
             c.follow = -1.0f;
             if (c.climb == kFollowUp)
                 c.climb = kNoClimb, say("stops going to climb: nobody on the roof now");
+        }
+        // climbing too while an opponent climbs: on up after it once it is on the roof; it off the wall below, no more
+        if (c.climb == kClimbToo)
+        {
+            if (up)
+                c.climb = kFollowUp, say("goes on up: player " + std::to_string(indexOf(up)) + " is on the roof");
+            else if (!opponentGoingUp(rdram, f))
+                c.climb = kNoClimb, say("stops going to climb: its opponent came off the wall");
         }
         const bool onFloor = standing && (Ps2FastRead16(rdram, f + kPlace) & kOnFloor);
         // the place to climb from: the nearest to it on the strip, or from inside the nearest to the door's outside (its
@@ -827,7 +891,7 @@ namespace vendetta_cage_cpu
                 say(std::string("goes to climb the cell by itself (") + why + "), from " + place(c.gx, c.gz));
             }
         }
-        if (c.climb != kFollowUp && c.climb != kClimbAlone)
+        if (c.climb != kFollowUp && c.climb != kClimbAlone && c.climb != kClimbToo)
             return false;
         if (!onFloor)
             return false; // knocked about: the game's states (the plan kept)
@@ -869,7 +933,8 @@ namespace vendetta_cage_cpu
     }
 
     // an opponent shaking the cell's door on this computer's side of the wall (nothing between them): after a moment,
-    // the game's own actions at it (45 out of the ring after it; on the floor 10 / 11 a grab, 9 a hard strike when close)
+    // close by on the floor, the game's own actions at it (10 / 11 a grab, 9 a hard strike); not close, its own choice
+    // once a shake: to the door (45 out of the ring after it; on the floor our walk, then the grab or strike) or wait
     bool cellDoorPlan(uint8_t *rdram, uint32_t index, uint32_t f, uint32_t brain, CellCpu &c, float step, uint32_t state)
     {
         uint32_t shaker = 0;
@@ -891,7 +956,7 @@ namespace vendetta_cage_cpu
         {
             if (c.doorGoing && action == kOwnAction)
                 startAction(rdram, brain, f, 0u);
-            c.doorWatch = 0.0f, c.doorWait = -1.0f, c.doorGoing = false;
+            c.doorWatch = 0.0f, c.doorWait = -1.0f, c.doorGoing = false, c.doorChoice = -1;
             return false;
         }
         constexpr float kDoorClose = 9.0f; // from here the game's grab or strike (each walks the last of the way in)
@@ -932,6 +997,20 @@ namespace vendetta_cage_cpu
         if (c.doorWatch < c.doorWait || state != kStanding || !idle)
             return false;
         const uint16_t place = Ps2FastRead16(rdram, f + kPlace);
+        if (!(place & kInRing) && best < kDoorClose * kDoorClose)
+        {
+            goAt("close by");
+            return true;
+        }
+        if (c.doorChoice < 0)
+        {
+            c.doorChoice = roll(vendetta_cell::numbers().cpuDoorGo) ? 1 : 0;
+            std::cerr << "[cell] cpu: player " << index << " (" << ((place & kInRing) ? "in the ring" : "on the floor")
+                      << ", " << std::sqrt(best) << " from player " << indexOf(shaker) << " shaking the door) "
+                      << (c.doorChoice ? "goes to the door" : "waits") << std::endl;
+        }
+        if (c.doorChoice == 0)
+            return false; // waits: the game's own thinker
         if (place & kInRing)
         {
             Ps2FastWrite32(rdram, f + kTarget, shaker);
@@ -939,8 +1018,6 @@ namespace vendetta_cage_cpu
             std::cerr << "[cell] cpu: player " << index << " goes out of the ring after player " << indexOf(shaker)
                       << " shaking the door (after " << c.doorWatch / 60.0f << " s)" << std::endl;
         }
-        else if (best < kDoorClose * kDoorClose)
-            goAt("close by");
         else
         {
             Ps2FastWrite32(rdram, f + kTarget, shaker);
@@ -976,7 +1053,7 @@ namespace vendetta_cage_cpu
             if (vendetta_cage::climbing(rdram, f) && c.climb != kNoClimb)
             {
                 // on the wall: the climb's state makes its inputs from here
-                if (c.climb == kFollowUp)
+                if (c.climb == kFollowUp || c.climb == kClimbToo)
                     c.hadCompany = true;
                 c.climb = kNoClimb, c.on = false;
             }
@@ -998,6 +1075,8 @@ namespace vendetta_cage_cpu
         bool canShake = false;
         const uint32_t climber = cellClimberOf(rdram, f, cx, cz, cnx, cnz, canShake);
         const uint32_t level = std::min(Ps2FastRead32(rdram, brain + kLevel), 2u);
+        if (c.climb == kClimbToo)
+            return; // knocked about on its way to climb: the game's states, the plan kept
         if (climber && canShake && !c.shaking)
         {
             if (c.watchLimit < 0.0f)
@@ -1014,6 +1093,28 @@ namespace vendetta_cage_cpu
                 const float skill = std::clamp(readFloat(rdram, brain + kSkill), 0.0f, 1.0f);
                 go = roll((skill * 0.7f + 0.5f) * num().shake * (level == 0u ? 0.35f : 1.0f));
             }
+            if (go && c.climbChoice != climber)
+            {
+                // once a climb: shake it off, or climb too from the wall nearest itself
+                c.climbChoice = climber;
+                float fromX = readFloat(rdram, f + kHips), fromZ = readFloat(rdram, f + kHips + 8u);
+                if (vendetta_cell::fighterSide(rdram, f) == 0)
+                    vendetta_cell::doorOutside(fromX, fromZ);
+                if (opponentGoingUp(rdram, f) && roll(vendetta_cell::numbers().cpuClimbToo) &&
+                    vendetta_cell::climbPlace(fromX, fromZ, c.gx, c.gz, c.nx, c.nz))
+                {
+                    c.climb = kClimbToo, c.climbPictures = 0.0f, c.climbTurn = 0, c.climbLeg = 0;
+                    if (c.on && Ps2FastRead32(rdram, brain + kAction) == kOwnAction)
+                        c.on = false; // the roof plan's walk takes our action over
+                    std::cerr << "[cell] cpu: player " << index << " climbs the cell too, player " << indexOf(climber)
+                              << " climbing (watched " << c.watching / 60.0f << " s), from (" << c.gx << ", " << c.gz << ")"
+                              << std::endl;
+                    c.watching = 0.0f, c.watchLimit = -1.0f;
+                    return;
+                }
+                std::cerr << "[cell] cpu: player " << index << " chooses to shake player " << indexOf(climber) << " off"
+                          << std::endl;
+            }
             if (go)
             {
                 c.shaking = true, c.climber = climber, c.turn = 0, c.leg = 0;
@@ -1024,6 +1125,8 @@ namespace vendetta_cage_cpu
         }
         if (!climber || !canShake)
             c.watching = 0.0f, c.watchLimit = -1.0f;
+        if (!climber)
+            c.climbChoice = 0; // the next climb a new choice
         if (c.shaking && (climber != c.climber || !canShake))
         {
             c.shaking = false;
@@ -1241,7 +1344,8 @@ bool vendetta_cage::cellCpuMayClimb(uint8_t *rdram, uint32_t fighter)
     if (index < 0 || !(Ps2FastRead8(rdram, fighter + kPlay) & kComputer))
         return true; // a player
     const int climb = g_cellCpu[index].climb;
-    return vendetta_cell::onRoof(rdram, fighter) ? climb == kClimbDown : (climb == kFollowUp || climb == kClimbAlone);
+    return vendetta_cell::onRoof(rdram, fighter) ? climb == kClimbDown
+                                                 : (climb == kFollowUp || climb == kClimbAlone || climb == kClimbToo);
 }
 
 // a computer's taps, at the pace the game's own computer kicks out of a pin (action 25): a press every

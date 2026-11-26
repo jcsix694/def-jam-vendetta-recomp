@@ -5,6 +5,7 @@
 #include "vendetta_cage_file.h"
 #include "vendetta_cage_rules.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <string>
@@ -34,6 +35,18 @@ namespace vendetta_cell
         float cpuAlone = 10.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
         float cpuDoor = 1.0f;        // "computer: seconds before going at its opponent shaking the door": half to one and
                                      // a half of it (the game's own thinker takes the shaker for one taunting and waits)
+        float cpuDoorGo = 0.5f;      // "computer: a door shaker not close: the chance it goes to the door": once a shake,
+                                     // a computer not close to the shaker (in the ring, or farther off on the floor)
+                                     // goes to the door (then grabs or strikes) by this chance, else it waits
+        float cpuClimbToo = 0.5f;    // "computer: a climber: the chance it climbs too, in place of shaking": once a climb,
+                                     // when it goes for an opponent climbing the cell's wall, by this chance it climbs
+                                     // the wall nearest itself, else it shakes the climber off
+        float cpuRunIn = 15.0f;      // "computer: runs on the roof: the opponent in from the edge": a computer on the roof
+                                     // runs only at an opponent at least this far in from the roof's edge
+        float cpuRunPast = 20.0f;    // "computer: runs on the roof: open roof past the opponent": and with at least this
+                                     // much roof beyond it along the run's line
+        float cpuRunStop = 10.0f;    // "computer: runs on the roof: a missed run stops from the edge": its run stopped
+                                     // when the edge is this close along its line
         // the roof's panels that break (vendetta_cage_sounds.cpp weighs each slam)
         float panelSlams = 2.0f;     // "the roof's panels: slams a stage": slams that count to put a panel a stage on
         float panelAir = 3.6f;       // "the roof's panels: clear air under a body slammed": the most clear air under the
@@ -42,6 +55,20 @@ namespace vendetta_cell
         float panelFallDamage = 25.0f; // "the roof's panels: a fall through, damage": of full health, in 100ths
         float panelFallLeaves = 5.0f;  // "the roof's panels: a fall through leaves at least": of full health, in 100ths
                                        // (the fall never finishes anyone by itself)
+        float balanceRunNear = 8.0f;     // "the balance: a run starts it this near an edge": anyone running on the roof
+                                         // (an Irish whip's runner, or running by itself and not stopping in time) at
+                                         // the roof's edge or a hole's rim this near it
+        float balanceStaggerNear = 6.0f; // "the balance: a stagger starts it this near an edge": staggered by a strike
+        float balanceFeet = 2.5f;        // "the balance: the feet from the edge": where the balancing one stands
+        float balanceHit = 14.0f;        // "the balance: knocked off, the hit before the fall (pictures)": hit while
+                                         // balancing, held at the edge this long while the fall's clip plays the hit
+        float balanceTurn = 30.0f;       // "the balance: the turn to the edge (degrees a picture)": one running at the edge
+                                         // facing away (a run turns it) turned to face out this fast
+        float balanceFallOut = 6.0f;     // "the balance: a fall off the roof's edge lands this far out": past the cell's
+                                         // line on the floor outside
+        float balanceFallUp = 0.5f;      // "the balance: knocked off, up at the start": the fall's first upward speed (a
+                                         // picture), so it goes up and out before it drops
+        float balanceFallOutSpeed = 0.35f; // "the balance: knocked off, out a picture": how fast it goes out over the drop
         float panelFallDown = 4.0f;    // "the roof's panels: a fall through, seconds down": the least time lying after it
                                        // (the game's own down time is short for a fighter with health left)
     };
@@ -76,6 +103,18 @@ namespace vendetta_cell
         bool given = false; // the file has "roof sounds"
     };
     const RoofSounds &roofSounds();
+    // cell.json's "wall sounds": the cage's recordings by name, played when someone whipped hits the cell's wall, from
+    // inside or outside (vendetta_cage_sounds.cpp): "in place of a hit into the wall" for the game's impact and heavy
+    // fall of a whipped runner crashing into it (state 66) or of the edge whip's receiver thrown into it (65), the
+    // game's not played. Left out or empty: the game's own (its barricade's sound).
+    struct WallSounds
+    {
+        std::vector<std::string> hit;
+    };
+    const WallSounds &wallSounds();
+    // the wall last touched by a fighter whipped (65), running (8) or crashing (66) is one of the cell's faces, inside
+    // or outside (the door's too; not the roof's edge)
+    bool hitCellWall(uint8_t *rdram, uint32_t fighter);
 
     // Each match's start (FUN_00119d70, before it runs): cell.json read, the walls made again at the first search
     void matchStarting(uint8_t *rdram);
@@ -126,6 +165,23 @@ namespace vendetta_cell
     // A panel broke under a slam (vendetta_cage_sounds.cpp): everyone on the roof over it falls through into the ring
     // (`slammed` the one the slam landed: it keeps its move's pose as it drops; anyone else the cage's falling pose)
     void panelBroke(uint8_t *rdram, int panel, uint32_t slammed);
+    // The roof's hole (step 4): a broken panel stays open for the rest of the match. Its rim (the broken panels' sides
+    // that don't meet another broken panel) is a wall for anyone walking on the roof (game walls in the roof's list, a
+    // plain stop as the roof's edge); a move carries a body over it freely: the one receiving it whose slam lands it
+    // over the hole falls through (fallIntoHole), as does anyone over it when not in a move.
+    // The broken panels' boxes (x from, to, z from, to), and whether the line between two places on the roof passes
+    // over the hole with `margin` round it
+    const std::vector<std::array<float, 4>> &holeBoxes();
+    bool overHole(float x, float z, float margin = 0.0f);
+    bool holeBetween(float ax, float az, float bx, float bz, float margin);
+    // the way round the hole for a walker at (x, z) going to (gx, gz): false when the line is clear (go straight);
+    // else (wx, wz) a corner of the hole, `margin` out from it, to walk to first
+    bool holeDetour(float x, float z, float gx, float gz, float margin, float &wx, float &wz);
+    // a fighter's slam landing it over the hole (from the clip's impact): it falls through
+    void fallIntoHole(uint8_t *rdram, uint32_t fighter, const char *why);
+    // The balance at an edge (the roof's edge or a hole's rim, both shapes; the cell's own clips 326C teetering, 326D
+    // balancing (a loop), 326E back from the edge, in state 102): a fighter balancing there now
+    bool balancing(uint8_t *rdram, uint32_t fighter);
     void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
     float roofHeight();
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that

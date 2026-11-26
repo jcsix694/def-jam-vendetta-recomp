@@ -181,6 +181,8 @@ namespace vendetta_cage
     // The roof's panels that break (the cell's model, version 5): the panel whose box (its whole polygons' x, z) holds
     // (x, z), or -1
     int cellPanelAt(float x, float z);
+    // the roof's panel q's box on the floor when whole (x from, to, z from, to); false: no such panel
+    bool cellPanelBox(int q, float &x0, float &x1, float &z0, float &z1);
     void doorRattle(float amount, float pictures);
     // (vendetta_cage_climb.cpp) one of the cage's clips posed on this fighter's own skeleton: the hips' farthest place
     // straight ahead or behind (the largest |z| in the clip's own space: x the wrestler's left, z ahead), at which frame,
