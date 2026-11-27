@@ -30,7 +30,12 @@
     "the balance: knocked off, up at the start": 0.5,
     "the balance: knocked off, out a picture": 0.35,
     "the balance: knocked off, the hit before the fall (pictures)": 14,
-    "the balance: the turn to the edge (degrees a picture)": 30
+    "the balance: the turn to the edge (degrees a picture)": 30,
+    "the balance: lying, the body toward the drop": 10,
+    "the balance: lying, the body away from the drop": 8.6,
+    "the balance: lying, the body across": 5.3,
+    "the balance: lying, kept from the cell and the outside wall": 1,
+    "the balance: knocked off, the turn in the air (degrees a picture)": 4
   },
   "climb": {
     "steps to the top hold": 4,

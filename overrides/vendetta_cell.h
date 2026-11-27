@@ -69,6 +69,13 @@ namespace vendetta_cell
         float balanceFallUp = 0.5f;      // "the balance: knocked off, up at the start": the fall's first upward speed (a
                                          // picture), so it goes up and out before it drops
         float balanceFallOutSpeed = 0.35f; // "the balance: knocked off, out a picture": how fast it goes out over the drop
+        // knocked off the roof's edge onto the floor outside: turned in the air, only as far as it needs, to land lying
+        // where it fits between the cell and the outside wall (the strip is narrower than a body lying straight out)
+        float lieToward = 10.0f;  // "the balance: lying, the body toward the drop": from its place to its head's end
+        float lieAway = 8.6f;     // "the balance: lying, the body away from the drop": from its place to its feet's end
+        float lieAcross = 5.3f;   // "the balance: lying, the body across": from its place to each side
+        float lieClear = 1.0f;    // "the balance: lying, kept from the cell and the outside wall"
+        float fallTurn = 4.0f;    // "the balance: knocked off, the turn in the air (degrees a picture)"
         float panelFallDown = 4.0f;    // "the roof's panels: a fall through, seconds down": the least time lying after it
                                        // (the game's own down time is short for a fighter with health left)
     };

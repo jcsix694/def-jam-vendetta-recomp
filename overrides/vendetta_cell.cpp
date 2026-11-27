@@ -18,7 +18,7 @@
 // into it crashes, state 66; permissions 0xA1) with each face's own stick directions and a number from 300 (never a
 // rope's 1-4, the ring's sides' 34-45, or the arena's walls' 200 on).
 // Nothing reaches through the wall. While the fight runs each fighter's side is fixed (found by its hips, body point 1,
-// when the fight starts) and fighters on the two sides never meet: a strike's receivers (FUN_001288c8, for the hit test
+// when the fight starts, and again when it comes back down off the cell: off the roof, out of a climb or a fall) and fighters on the two sides never meet: a strike's receivers (FUN_001288c8, for the hit test
 // and the grab picker) leave out those across; the reach test FUN_00101d28 (the pin, the ground grapple, the pick-up,
 // the ground strikes) answers "out of reach"; the grab pairing FUN_0011db38 "none"; the body push FUN_0013b268 skips
 // them (config/patches.toml's jal at 0x13B3D8). A top-rope or running dive at someone across the wall is let go (the
@@ -91,6 +91,7 @@ namespace vendetta_cell_walls
     constexpr uint16_t kInRing = 4u, kOnApron = 8u, kOnFloor = 0x10u;
     constexpr uint32_t kFightPhase = 0x22FBE4u; // 3 while the fight runs
     constexpr int kFirstNumber = 300;
+    constexpr float kDownLine = 1.0f; // back down off the cell: within this of the cell's line the side is kept
     constexpr float kSticky = 6.0f; // before the fight: within this of the cell's line a fighter keeps its side
     // the fighters' records; the body points (FUN_0013e130 moves 19 from the hips, point 1)
     constexpr uint32_t kFighters = 0x22FE08u, kFighterSize = 0xCD8u, kHips = 0x15Cu, kMovedPoints = 19u;
@@ -185,6 +186,7 @@ namespace vendetta_cell_walls
     std::unordered_map<uint32_t, uint32_t> g_lists[2]; // [inside 0 / outside 1]: a floor list -> the same with the faces in front
     uint32_t g_listsUsed = 0u;
     int g_side[4] = {-1, -1, -1, -1}; // each player's side: 0 inside, 1 outside, -1 not yet known
+    bool g_wasUp[4] = {};             // each player on the roof or in the cell's state 102 last picture
 
     float readFloat(uint8_t *rdram, uint32_t a) { return std::bit_cast<float>(Ps2FastRead32(rdram, a)); }
     void writeFloat(uint8_t *rdram, uint32_t a, float v) { Ps2FastWrite32(rdram, a, std::bit_cast<uint32_t>(v)); }
@@ -408,7 +410,7 @@ namespace vendetta_cell_walls
     }
 
     // the fighter's side this search. While the fight runs it is found by the hips at the fight's start (or when a test
-    // puts the fighter somewhere) and changes only through the broken door's doorway (eachPicture). Before it, where the
+    // puts the fighter somewhere) and changes only through the broken door's doorway or back down off the cell (eachPicture). Before it, where the
     // hips are, but kept within kSticky of the line (the walk in from the entrance)
     int sideOf(uint8_t *rdram, uint32_t fighter)
     {
@@ -520,11 +522,13 @@ namespace vendetta_cell_walls
         bool pushed = false;       // pushed out over the drop (a fall from the balance): (nx, nz) the way
         bool backward = false;     // pushed off with its back to the drop: falls backward (else face first)
         float nx = 0.0f, nz = 0.0f;
+        float turn = 0.0f, turned = 0.0f; // off the edge: the turn in the air to land where it fits (degrees), and so far
         bool lying = false; // landed and lying: its down count (+0x3F4, set by state 22's first step) raised once
         float speed = 0.0f;
         int pictures = 0;
     };
     RoofFall g_falls[4];
+    int g_lieMeasure[4] = {}; // (VENDETTA_CELLLOG) pictures until a fallen body's lying pose is measured
     // The balance at an edge (the user, 2026-11-26: an Irish whip onto an edge, the roof's or a hole's, or a strike's
     // stagger near one: a balancing clip; any strike knocks the balancing one off; not hit, back from the edge after a
     // while; the computer goes to hit it off). The edge: a point on it (ex, ez), the way down over it (nx, nz), a hole's
@@ -1337,8 +1341,28 @@ namespace vendetta_cell_walls
             if (!present(rdram, f))
                 continue;
             const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
-            int side = sideOf(rdram, f);
             float x = readFloat(rdram, f + kHips), z = readFloat(rdram, f + kHips + 8u);
+            {
+                // back down off the cell (off the roof, or out of the cell's state 102: a climb, a fall through or off
+                // the roof, the door's shake): the side found again where the hips are. A climb is made from outside, so
+                // one that ended in the ring through a hole kept the outside's side, and the outside's walls then put a
+                // run out of the ring outside the cell. Right at the line the side it had is kept.
+                const bool up = g_onRoof[player] || Ps2FastRead32(rdram, f + kState) == kShakeState;
+                if (g_wasUp[player] && !up && g_side[player] >= 0)
+                {
+                    const float by = outsideBy(x, z);
+                    const int now = by > 0.0f ? 1 : 0;
+                    if (std::fabs(by) > kDownLine && now != g_side[player])
+                    {
+                        std::cerr << "[cell] player " << player << " down off the cell " << (now ? "outside" : "inside")
+                                  << " it (was " << (g_side[player] ? "outside" : "inside") << ", state "
+                                  << Ps2FastRead32(rdram, f + kState) << ", hips " << x << ", " << z << ")" << std::endl;
+                        g_side[player] = now;
+                    }
+                }
+                g_wasUp[player] = up;
+            }
+            int side = sideOf(rdram, f);
             DoorShake &shake = g_shakes[player];
             if (shake.on && Ps2FastRead32(rdram, f + kState) != kShakeState)
             {
@@ -1389,6 +1413,33 @@ namespace vendetta_cell_walls
                     writeFloat(rdram, f + 0x3F4u, least);
                 std::cerr << "[cell] panels: player " << player << " lies " << std::max(down, least) / 60.0f
                           << " s after the fall (the game's down time " << down / 60.0f << " s)" << std::endl;
+                g_lieMeasure[player] = 30;
+            }
+            if (g_lieMeasure[player] > 0 && --g_lieMeasure[player] == 0 && g_log &&
+                Ps2FastRead32(rdram, f + kState) == kLyingState)
+            {
+                // (VENDETTA_CELLLOG) half a second into lying: the body's points from its anchor, along its facing and across
+                const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
+                const float a = readFloat(rdram, f + kFacing) * 3.14159265f / 180.0f, dx = std::sin(a), dz = std::cos(a);
+                float lo = 1e9f, hi = -1e9f, wide = 0.0f, nearCell = 1e9f, nearWall = 1e9f;
+                for (uint32_t k = 0; k < kMovedPoints; ++k)
+                {
+                    const float x = readFloat(rdram, f + kHips + 12u * k), z = readFloat(rdram, f + kHips + 12u * k + 8u);
+                    const float px = x - ax, pz = z - az;
+                    lo = std::min(lo, px * dx + pz * dz), hi = std::max(hi, px * dx + pz * dz);
+                    wide = std::max(wide, std::fabs(px * dz - pz * dx));
+                    nearCell = std::min(nearCell, outsideBy(x, z));
+                    float d = 0.0f;
+                    while (d < 30.0f && !vendetta_walls::pastOutside(x + d, z) && !vendetta_walls::pastOutside(x - d, z) &&
+                           !vendetta_walls::pastOutside(x, z + d) && !vendetta_walls::pastOutside(x, z - d))
+                        d += 0.1f;
+                    nearWall = std::min(nearWall, d);
+                }
+                std::cerr << "[cell] panels: player " << player << " lying (ending " << Ps2FastRead32(rdram, f + 0x3ECu)
+                          << ", facing " << a * 180.0f / 3.14159265f << "): its body from " << lo << " to " << hi
+                          << " along its facing, " << wide << " across, the anchor " << outsideBy(ax, az)
+                          << " out of the cell; its points at least " << nearCell << " out of the cell, " << nearWall
+                          << " from the outside wall" << std::endl;
             }
             else if (g_falls[player].lying && Ps2FastRead32(rdram, f + kState) != kLyingState &&
                      Ps2FastRead32(rdram, f + kState) != kShakeState)
@@ -1625,6 +1676,57 @@ namespace vendetta_cell_walls
     constexpr uint32_t kHealth = 0x3A8u, kFullHealth = 0x3ACu;
     constexpr uint32_t kFallingClip = 0x3241u, kLandingClip = 0x3242u;
     constexpr float kMatHeight = 10.5f;
+    // Knocked off the roof's edge: the turn (degrees, signed) its fall takes in the air so it lands lying where it fits
+    // between the cell and the outside wall. The strip outside the cell is narrower than a body lying straight out
+    // from it (its head in the outside wall, its feet in the mesh), so the body is turned toward lying along the strip,
+    // only as far as it needs (none where there is room, as by the cell's corners), the way with more room; none fits:
+    // the turn with the most. The lying body from cell.json's "the balance: lying, ..." (the game's lying pose measured).
+    float fallTurn(uint8_t *rdram, uint32_t f, uint32_t player, const RoofFall &r)
+    {
+        const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
+        // where it lands: out along the way down to cell.json's distance (and about a picture's push past it)
+        const float out = g_numbers.balanceFallOut + 1.0f - outsideBy(ax, az);
+        const float lx = ax + r.nx * out, lz = az + r.nz * out;
+        const float c = g_numbers.lieClear;
+        // the room left at a point: from the cell's line out, and to the outside wall (the walls' four ways)
+        auto room = [&](float x, float z) {
+            float best = outsideBy(x, z) - c;
+            for (float d = 0.0f; d <= 12.0f && !vendetta_walls::pastOutside(x, z); d += 0.25f)
+            {
+                if (vendetta_walls::pastOutside(x + d, z) || vendetta_walls::pastOutside(x - d, z) ||
+                    vendetta_walls::pastOutside(x, z + d) || vendetta_walls::pastOutside(x, z - d))
+                    return std::min(best, d - c);
+            }
+            return vendetta_walls::pastOutside(x, z) ? -1.0f : best;
+        };
+        // the body turned by t: its two sides at its place, and its two ends (the head's toward the drop) with half its
+        // width to each side (the hands by the head, the feet apart)
+        auto fit = [&](float t) {
+            const float a = std::atan2(r.nx, r.nz) + t * 3.14159265f / 180.0f, ux = std::sin(a), uz = std::cos(a);
+            const float w = g_numbers.lieAcross, h = w * 0.5f;
+            const float hx = lx + ux * g_numbers.lieToward, hz = lz + uz * g_numbers.lieToward;
+            const float fx = lx - ux * g_numbers.lieAway, fz = lz - uz * g_numbers.lieAway;
+            return std::min({room(hx + uz * h, hz - ux * h), room(hx - uz * h, hz + ux * h),
+                             room(fx + uz * h, fz - ux * h), room(fx - uz * h, fz + ux * h),
+                             room(lx + uz * w, lz - ux * w), room(lx - uz * w, lz + ux * w)});
+        };
+        float bestTurn = 0.0f, bestRoom = fit(0.0f);
+        if (bestRoom < 0.0f)
+            for (float t = 5.0f; t <= 90.0f; t += 5.0f)
+            {
+                const float left = fit(t), right = fit(-t);
+                const float better = std::max(left, right), turn = left >= right ? t : -t;
+                if (better > bestRoom)
+                    bestRoom = better, bestTurn = turn;
+                if (better >= 0.0f)
+                    break;
+            }
+        std::cerr << "[cell] balance: player " << player << "'s fall off the edge turns " << bestTurn
+                  << " degrees in the air (lands at " << lx << ", " << lz << ", " << (bestRoom >= 0.0f ? "room left " : "short by ")
+                  << std::fabs(bestRoom) << ")" << std::endl;
+        return bestTurn;
+    }
+
     void lieDown(uint8_t *rdram, uint32_t f, uint32_t ending)
     {
         Ps2FastWrite32(rdram, f + kEnding, ending);
@@ -1654,7 +1756,15 @@ namespace vendetta_cell_walls
             // knocked off balancing: facing as it balanced (the game's reaction may have turned it to the hitter), and
             // first the hit (its fall's clip starts with it), held at the edge for cell.json's pictures
             const float way = r.backward ? -1.0f : 1.0f;
-            const float facing = std::atan2(r.nx * way, r.nz * way) * 180.0f / 3.14159265f;
+            if (r.offEdge && r.pictures == static_cast<int>(g_numbers.balanceHit) + 1)
+                r.turn = fallTurn(rdram, f, player, r);
+            if (r.pictures > static_cast<int>(g_numbers.balanceHit))
+            {
+                // the drop: turning to where it lands lying (cell.json's degrees a picture)
+                const float step = std::max(g_numbers.fallTurn, 0.1f), off = r.turn - r.turned;
+                r.turned = std::fabs(off) <= step ? r.turn : r.turned + (off > 0.0f ? step : -step);
+            }
+            const float facing = std::atan2(r.nx * way, r.nz * way) * 180.0f / 3.14159265f + r.turned;
             writeFloat(rdram, f + kFacing, facing);
             writeFloat(rdram, f + kClipFacing, facing);
             if (r.pictures <= static_cast<int>(g_numbers.balanceHit))
@@ -2097,7 +2207,12 @@ namespace vendetta_cell_walls
                                {"the balance: knocked off, up at the start", &g_numbers.balanceFallUp, 0.0f, 5.0f},
                                {"the balance: knocked off, out a picture", &g_numbers.balanceFallOutSpeed, 0.0f, 5.0f},
                                {"the balance: knocked off, the hit before the fall (pictures)", &g_numbers.balanceHit, 0.0f, 120.0f},
-                               {"the balance: the turn to the edge (degrees a picture)", &g_numbers.balanceTurn, 1.0f, 180.0f}};
+                               {"the balance: the turn to the edge (degrees a picture)", &g_numbers.balanceTurn, 1.0f, 180.0f},
+                               {"the balance: lying, the body toward the drop", &g_numbers.lieToward, 0.0f, 40.0f},
+                               {"the balance: lying, the body away from the drop", &g_numbers.lieAway, 0.0f, 40.0f},
+                               {"the balance: lying, the body across", &g_numbers.lieAcross, 0.0f, 20.0f},
+                               {"the balance: lying, kept from the cell and the outside wall", &g_numbers.lieClear, 0.0f, 10.0f},
+                               {"the balance: knocked off, the turn in the air (degrees a picture)", &g_numbers.fallTurn, 0.0f, 90.0f}};
         if (const vendetta_mods::Json *numbers = root.find("numbers"); numbers && numbers->isObject())
             for (const auto &[key, value] : numbers->members)
             {
@@ -2481,6 +2596,7 @@ uint32_t vendetta_cell::walls(uint8_t *rdram, uint32_t fighter, uint32_t gameLis
             l.clear();
         g_listsUsed = 0u;
         std::fill(std::begin(g_side), std::end(g_side), -1);
+        std::fill(std::begin(g_wasUp), std::end(g_wasUp), false);
         g_wasFighting = false;
         g_on = g_ok && cellMatch(rdram);
         if (g_on)
@@ -2515,7 +2631,10 @@ void vendetta_cell_keepWalls(uint8_t *rdram, std::vector<vendetta_wallkeep::Figh
         return;
     const bool now = fighting(rdram);
     if (now && !g_wasFighting)
+    {
         std::fill(std::begin(g_side), std::end(g_side), -1);
+        std::fill(std::begin(g_wasUp), std::end(g_wasUp), false);
+    }
     g_wasFighting = now;
     if (now)
         eachPicture(rdram, out);

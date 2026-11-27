@@ -245,15 +245,41 @@ namespace vendetta_wallkeep
             out = {need, nx * kept, nz * kept, true};
     }
 
-    Worst worstAt(const Fighter &f, float x, float z, float y, bool hips, float touch)
+    // `standoff`: the hips kept this much further than each wall's keep (a held body its limbs moved out: g_standoff),
+    // for the walls that keep the hips off at all (keep over 0; a cage's sides keep none: the ropes hold a walker there)
+    Worst worstAt(const Fighter &f, float x, float z, float y, bool hips, float touch, float standoff = 0.0f)
     {
         Worst w;
         for (const Wall &wall : f.walls)
-            againstWall(wall, x, z, y, hips ? wall.keep : -touch, w);
+            againstWall(wall, x, z, y, hips ? wall.keep + (wall.keep > 0.0f ? standoff : 0.0f) : -touch, w);
         for (const Solid &sh : f.solids)
-            againstSolid(sh, x, z, y, hips ? sh.keep : -touch, w);
+            againstSolid(sh, x, z, y, hips ? sh.keep + (sh.keep > 0.0f ? standoff : 0.0f) : -touch, w);
         return w;
     }
+
+    // whether a fighter is kept off any wall that keeps its hips off (keep over 0): the standoff's walls
+    bool keepsHips(const Fighter &f)
+    {
+        for (const Wall &wall : f.walls)
+            if (wall.keep > 0.0f)
+                return true;
+        for (const Solid &sh : f.solids)
+            if (sh.keep > 0.0f)
+                return true;
+        return false;
+    }
+
+    // A body the walls' push holds (walking, standing, striking) pressed into a wall: the push holds its hips at the wall's
+    // keep, a hand swinging in goes more than kTouchHeld through, and moving the body out for it every picture the walk
+    // pulled it back in made it shake (back and forth by about 1 against the cell's mesh, worst round a corner, where it
+    // stays pressed in). So for such a body the limbs move it out gently (kHeldLimbStep a picture), and the hips are then
+    // held that much further off (its standoff) while it stays by the wall, so the walk can't pull it back in; the
+    // standoff eases off (kStandoffEase a picture) only after kStandoffQuiet pictures with no limb past, and ends when the
+    // hips are more than kStandoffNear past it from every wall (stepped away). A body a move carries is not changed.
+    constexpr float kHeldLimbStep = 0.6f, kStandoffMost = 4.0f, kStandoffEase = 0.01f, kStandoffNear = 3.0f;
+    constexpr int kStandoffQuiet = 120;
+    float g_standoff[4] = {};
+    int g_standoffQuiet[4] = {};
 
     // the measures of the last 600 pictures (the log)
     struct Window
@@ -310,11 +336,21 @@ namespace vendetta_wallkeep
                     std::cerr << "[wallkeep] player " << player << "'s hips found past a wall by " << hipsPast << " (state "
                               << state << ", hips " << hx[i] << ", " << hz[i] << ")" << std::endl;
             }
+            // a held body's standoff (see g_standoff): none for a body a move carries; over when it stepped away
+            float &standoff = g_standoff[player];
+            const bool easing = held[i] && keepsHips(f); // (a cage's: as before, nothing eased)
+            if (!easing || (standoff > 0.0f && !worstAt(f, hx[i], hz[i], hy[i], true, 0.0f, standoff + kStandoffNear).any))
+            {
+                if (standoff > 0.0f && g_log)
+                    std::cerr << "[wallkeep] player " << player << "'s standoff " << standoff << " over ("
+                              << (easing ? "away from the wall" : "carried by a move") << ")" << std::endl;
+                standoff = 0.0f, g_standoffQuiet[player] = 0;
+            }
             // the hips: the most needed first, up to three times (a corner)
             float vx = 0.0f, vz = 0.0f;
             for (int step = 0; step < 3; ++step)
             {
-                const Worst w = worstAt(f, hx[i] + vx, hz[i] + vz, hy[i], true, 0.0f);
+                const Worst w = worstAt(f, hx[i] + vx, hz[i] + vz, hy[i], true, 0.0f, standoff);
                 if (!w.any)
                     break;
                 vx += w.dx * w.need, vz += w.dz * w.need;
@@ -337,8 +373,22 @@ namespace vendetta_wallkeep
                         break;
                     lx += most.dx * most.need, lz += most.dz * most.need;
                 }
-            if (const float l = std::sqrt(lx * lx + lz * lz); l > kLimbStep)
-                lx *= kLimbStep / l, lz *= kLimbStep / l;
+            const float limbMost = easing ? kHeldLimbStep : kLimbStep;
+            if (const float l = std::sqrt(lx * lx + lz * lz); l > limbMost)
+                lx *= limbMost / l, lz *= limbMost / l;
+            if (easing && g_mode >= 2)
+            {
+                // held by the push: what the limbs moved it out is kept as its standoff; none needed a while, eased off
+                if (const float l = std::sqrt(lx * lx + lz * lz); l > 0.0f)
+                {
+                    standoff = std::min(standoff + l, kStandoffMost), g_standoffQuiet[player] = 0;
+                    if (g_log)
+                        std::cerr << "[wallkeep] player " << player << "'s standoff " << standoff << " (a limb, point "
+                                  << limbPoint << ")" << std::endl;
+                }
+                else if (standoff > 0.0f && ++g_standoffQuiet[player] > kStandoffQuiet)
+                    standoff = std::max(standoff - kStandoffEase, 0.0f);
+            }
             if (g_mode == 0)
                 continue;
             const float mx = vx + lx, mz = vz + lz;
