@@ -52,7 +52,10 @@
 // impact on the floor 0x06 or heavy fall 0x07 (a whipped runner crashing into it, state 66: the heavy fall as its second
 // clip starts; the edge whip's receiver thrown into the wall facing it, 65: at the hit), the same as into its barricade
 // (the cell's faces copy the barricade's words). When the wall it hit is one of the cell's (vendetta_cell::hitCellWall:
-// the wall it last touched), the game's is not played and the recordings named start together, as recorded.
+// the wall it last touched), the game's is not played and the recordings named start together, as recorded. The crash's
+// heavy fall comes about 0.4 s after the runner meets the wall (its second clip, 0x27CA, after 0x27CC turns it round on
+// the wall), so for the crash the recordings start on the hit instead (vendetta_cage::cellWallCrash, from
+// vendetta_cell.cpp as the crash starts) and the heavy fall is only kept silent.
 // VENDETTA_CAGESOUNDLOG=1: each recording read, each one started (its level and place), the pause's fades, each roof
 // and wall sound; =2 also every clip event the game runs (player, id, frame, play); =4 also every sound command the
 // game queues (FUN_001c4db0: its caller and its 16 bytes).
@@ -487,8 +490,14 @@ namespace vendetta_cage_sounds
         const std::vector<std::string> &names = vendetta_cell::wallSounds().hit;
         if (names.empty())
             return false;
-        startRoof(rdram, player, names, 1.0f, 1.0, false,
-                  state == kCrashState ? "in place of a crash into the wall" : "in place of a throw into the wall", "wall");
+        if (state == kCrashState) // the crash's: started on the hit (vendetta_cage::cellWallCrash), the game's late one silent
+        {
+            if (logOn())
+                std::cerr << "[cell] wall sound: the crash's heavy fall not played (player " << player
+                          << ", the wall's sounds started on the hit)" << std::endl;
+        }
+        else
+            startRoof(rdram, player, names, 1.0f, 1.0, false, "in place of a throw into the wall", "wall");
         SET_GPR_U64(ctx, 2, 1u); // the game's own not played
         ctx->pc = getRegU32(ctx, 31);
         return true;
@@ -594,6 +603,13 @@ void vendetta_cage::loadCustomSounds(const CageFile &file)
 }
 
 const std::map<std::string, uint32_t> &vendetta_cage::customSoundIds() { return vendetta_cage_sounds::g_ids; }
+
+void vendetta_cage::cellWallCrash(uint8_t *rdram, uint32_t player)
+{
+    const std::vector<std::string> &names = vendetta_cell::wallSounds().hit;
+    if (player < 4u && !names.empty())
+        vendetta_cage_sounds::startRoof(rdram, player, names, 1.0f, 1.0, false, "a crash into the wall, on the hit", "wall");
+}
 
 void installVendettaCageSounds(PS2Runtime &runtime)
 {

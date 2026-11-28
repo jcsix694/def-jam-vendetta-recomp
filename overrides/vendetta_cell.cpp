@@ -142,6 +142,7 @@ namespace vendetta_cell_walls
     int g_shapeDoor = -1;
     float g_doorAlongX = 1.0f, g_doorAlongZ = 0.0f, g_doorWidth = 0.0f; // from the door's first post
     bool g_doorBroken = false;
+    void breakDoor(uint8_t *rdram, uint32_t player);
     float g_doorDamage = 0.0f; // 0 to 1: the share of the door's taps done (kept through a hit)
     constexpr float kBand = 20.0f;      // a carried body is held off a piece only within this of it (else another side's)
     constexpr float kFunnel = 4.6f;     // a body in the doorway kept this far from each post (the walls' box is 4.5)
@@ -190,6 +191,21 @@ namespace vendetta_cell_walls
 
     float readFloat(uint8_t *rdram, uint32_t a) { return std::bit_cast<float>(Ps2FastRead32(rdram, a)); }
     void writeFloat(uint8_t *rdram, uint32_t a, float v) { Ps2FastWrite32(rdram, a, std::bit_cast<uint32_t>(v)); }
+    // a body's way as it lies: the world heading (degrees, 0 = +z) from between its feet (body points 16, 19) to its
+    // head (5), and its hips (point 1) from its anchor along its facing and across (to the facing's right)
+    float bodyHeading(uint8_t *rdram, uint32_t f)
+    {
+        auto at = [&](uint32_t k, uint32_t c) { return readFloat(rdram, f + 0x150u + 12u * k + c); };
+        const float dx = at(5u, 0u) - 0.5f * (at(16u, 0u) + at(19u, 0u)), dz = at(5u, 8u) - 0.5f * (at(16u, 8u) + at(19u, 8u));
+        return std::atan2(dx, dz) * 180.0f / 3.14159265f;
+    }
+    void hipsFromAnchor(uint8_t *rdram, uint32_t f, float &along, float &across)
+    {
+        const float a = readFloat(rdram, f + 0xDCu) * 3.14159265f / 180.0f, ux = std::sin(a), uz = std::cos(a);
+        const float px = readFloat(rdram, f + 0x15Cu) - readFloat(rdram, f + 0xCCu);
+        const float pz = readFloat(rdram, f + 0x164u) - readFloat(rdram, f + 0xD4u);
+        along = px * ux + pz * uz, across = px * uz - pz * ux;
+    }
 
     struct V
     {
@@ -561,10 +577,15 @@ namespace vendetta_cell_walls
     // wall into the open isn't taken for a hit on the wall behind it.
     constexpr uint32_t kTouched = 0x7A0u;
     constexpr uint32_t kRunningState = 8u, kWhippedState = 65u, kCrashingState = 66u;
+    // The crash's own sound (the heavy fall) comes as its second clip starts, about 0.4 s after the hit: the picture a
+    // runner goes into the crash (66) against one of the cell's faces, not on the roof, the wall's sounds start then.
     uint32_t g_lastWall[4] = {};
+    uint32_t g_wallState[4] = {}; // each fighter's state the picture before
     void trackWall(uint8_t *rdram, uint32_t f, uint32_t player)
     {
         const uint32_t state = Ps2FastRead32(rdram, f + kState), wall = Ps2FastRead32(rdram, f + kTouched);
+        const bool crashStarts = state == kCrashingState && g_wallState[player] != kCrashingState;
+        g_wallState[player] = state;
         if (state == kWhippedState)
             g_lastWall[player] = wall;
         else if (state == kRunningState || state == kCrashingState)
@@ -574,6 +595,8 @@ namespace vendetta_cell_walls
         }
         else
             g_lastWall[player] = 0u;
+        if (crashStarts && !g_onRoof[player] && vendetta_cell::hitCellWall(rdram, f))
+            vendetta_cage::cellWallCrash(rdram, player);
     }
 
     void trackSlamAir(uint8_t *rdram, uint32_t f, uint32_t player)
@@ -1380,15 +1403,29 @@ namespace vendetta_cell_walls
                 const uint32_t state = Ps2FastRead32(rdram, f + kState);
                 if (!inMove(state) && state != kShakeState && inHole(x, z, -kHoleIn))
                     markFall(rdram, f, down(state), down(state) ? "lying over the hole" : "over the hole");
+                // receiving a move that has lifted it (cell.json's "the roof's panels: clear air under a body slammed"), its hips carried
+                // over the hole at any picture: it falls through in the move's pose. Its impact may come with the hips
+                // still on the roof and the body settle on over the hole after; at the move's end the lying state's
+                // push (a box as wide as the body, the rim a wall to it) would shove it back onto the roof.
+                else if ((state == 38u || state == 42u || state == 18u) && g_slamAir[player].state == state &&
+                         g_slamAir[player].most >= g_numbers.panelAir && inHole(x, z, 0.0f))
+                    markFall(rdram, f, true, "a move carried it over the hole");
             }
             runStop(rdram, f);
             trackSlamAir(rdram, f, player);
             trackWall(rdram, f, player);
             // VENDETTA_CELLTEST_FALL=<seconds> (tests): that long into the fight, the panel under the first fighter
             // breaks as a slam would break it, and everyone on it falls through
+            // VENDETTA_CELLTEST_DOOR=1 (tests): the door broken as the fight starts
+            if (i == 0 && !g_doorBroken && g_door >= 0)
+            {
+                static const bool doorTest = []() { const char *v = std::getenv("VENDETTA_CELLTEST_DOOR"); return v && *v == '1'; }();
+                if (doorTest)
+                    breakDoor(rdram, player);
+            }
             if (i == 0)
             {
-                static const int fallAt = []() { const char *v = std::getenv("VENDETTA_CELLTEST_FALL"); return v ? std::atoi(v) * 60 : -1; }();
+                static const int fallAt =[]() { const char *v = std::getenv("VENDETTA_CELLTEST_FALL"); return v ? std::atoi(v) * 60 : -1; }();
                 static int pictures = 0;
                 if (fallAt > 0 && ++pictures == fallAt && g_onRoof[player])
                 {
@@ -1422,6 +1459,8 @@ namespace vendetta_cell_walls
                 const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
                 const float a = readFloat(rdram, f + kFacing) * 3.14159265f / 180.0f, dx = std::sin(a), dz = std::cos(a);
                 float lo = 1e9f, hi = -1e9f, wide = 0.0f, nearCell = 1e9f, nearWall = 1e9f;
+                float hipsAlong = 0.0f, hipsAcross = 0.0f;
+                hipsFromAnchor(rdram, f, hipsAlong, hipsAcross);
                 for (uint32_t k = 0; k < kMovedPoints; ++k)
                 {
                     const float x = readFloat(rdram, f + kHips + 12u * k), z = readFloat(rdram, f + kHips + 12u * k + 8u);
@@ -1439,7 +1478,10 @@ namespace vendetta_cell_walls
                           << ", facing " << a * 180.0f / 3.14159265f << "): its body from " << lo << " to " << hi
                           << " along its facing, " << wide << " across, the anchor " << outsideBy(ax, az)
                           << " out of the cell; its points at least " << nearCell << " out of the cell, " << nearWall
-                          << " from the outside wall" << std::endl;
+                          << " from the outside wall; the head from the feet "
+                          << std::remainder(bodyHeading(rdram, f) - a * 180.0f / 3.14159265f, 360.0f)
+                          << " degrees off its facing, the hips " << hipsAlong << " along it, " << hipsAcross << " across"
+                          << std::endl;
             }
             else if (g_falls[player].lying && Ps2FastRead32(rdram, f + kState) != kLyingState &&
                      Ps2FastRead32(rdram, f + kState) != kShakeState)
@@ -1744,6 +1786,32 @@ namespace vendetta_cell_walls
             {
                 ctx->pc = getRegU32(ctx, 31);
                 return;
+            }
+            if (g_log)
+            {
+                float along = 0.0f, across = 0.0f;
+                hipsFromAnchor(rdram, f, along, across);
+                std::cerr << "[cell] panels: player " << player << " landed (facing " << readFloat(rdram, f + kFacing)
+                          << ", the last clip's turn " << readFloat(rdram, f + 0x148u) << ", place " << readFloat(rdram, f + 0x138u)
+                          << " " << readFloat(rdram, f + 0x140u) << "): the head from the feet "
+                          << std::remainder(bodyHeading(rdram, f) - readFloat(rdram, f + kFacing), 360.0f)
+                          << " degrees off its facing, the hips " << along << " along it, " << across << " across" << std::endl;
+            }
+            // The landing (0x3242) ends with the body lying another way round its facing than the game's lying face up
+            // (ending 51) lies: its head 126 degrees off the facing, the lying pose's 178. The blend into the lying pose
+            // happens in the world (the old pose keeps its heading), so the body swung about 55 degrees on the mat.
+            // Turned so the lying pose lies the way the landing left it, its hips where they are: the lying clip starts at
+            // the last clip's place and turn (+0x138 / +0x140, +0x148), and the anchor and facing as well.
+            {
+                constexpr float kLyingHead = 178.35f, kLyingHips = -1.15f; // ending 51: the head off the facing, the hips along it
+                const float turn = std::remainder(bodyHeading(rdram, f) - kLyingHead, 360.0f);
+                const float hx = readFloat(rdram, f + kHips), hz = readFloat(rdram, f + kHips + 8u);
+                const float a = turn * 3.14159265f / 180.0f;
+                const float ax = hx - std::sin(a) * kLyingHips, az = hz - std::cos(a) * kLyingHips;
+                for (const uint32_t o : {kFacing, kClipFacing, 0x148u})
+                    writeFloat(rdram, f + o, turn);
+                writeFloat(rdram, f + kX, ax), writeFloat(rdram, f + kZ, az);
+                writeFloat(rdram, f + 0x138u, ax), writeFloat(rdram, f + 0x140u, az);
             }
             lieDown(rdram, f, 51u);
             r = RoofFall();
@@ -2384,6 +2452,7 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     std::fill(std::begin(g_slamAir), std::end(g_slamAir), SlamAir());
     std::fill(std::begin(g_falls), std::end(g_falls), RoofFall());
     std::fill(std::begin(g_lastWall), std::end(g_lastWall), 0u);
+    std::fill(std::begin(g_wallState), std::end(g_wallState), 0u);
     g_holeBoxes.clear(), g_holeEdges.clear(), g_holeMask = -1;
     std::fill(std::begin(g_balance), std::end(g_balance), Balance());
     std::fill(std::begin(g_runAtEdge), std::end(g_runAtEdge), RunAtEdge());

@@ -228,6 +228,7 @@ namespace vendetta_ring
         constexpr uint64_t kTraceLines = 40000u;
 
         float readFloat(uint8_t *rdram, uint32_t address) { return std::bit_cast<float>(Ps2FastRead32(rdram, address)); }
+        void writeFloat(uint8_t *rdram, uint32_t address, float v) { Ps2FastWrite32(rdram, address, std::bit_cast<uint32_t>(v)); }
 
         float wrapDegrees(float a)
         {
@@ -3125,13 +3126,46 @@ namespace vendetta_ring
             ctx->pc = getRegU32(ctx, 31);
         }
 
+        // Two walls facing each other closer than the body's box (a lying body's box is as wide as its longest side,
+        // about 17.4, and the strip between Hell in a Cell's wall and the outside wall is 15): the first wall's push
+        // puts the box into the second, whose push puts it back, and the next picture starts from the other one, so
+        // the body shook 0.4 out and in every picture. Then the push (the stack's +0x10, the two pushes added; +0x20
+        // the second's; the centre +0x0 / +0x8 already moved by the first) is made the one that leaves the box's centre
+        // as deep into both walls: the same place every picture. Walls a box fits between never get here (the first
+        // push leaves it clear of the second).
+        void centreBetweenFacingWalls(uint8_t *rdram, R5900Context *ctx)
+        {
+            const uint32_t first = getRegU32(ctx, 23), second = getRegU32(ctx, 30), sp = getRegU32(ctx, 29);
+            if (!first || !second || first == second)
+                return;
+            const float n1x = readFloat(rdram, first + 0x30u), n1z = readFloat(rdram, first + 0x38u);
+            const float n2x = readFloat(rdram, second + 0x30u), n2z = readFloat(rdram, second + 0x38u);
+            const float facing = n1x * n2x + n1z * n2z;
+            if (facing > -0.8f)
+                return; // a corner, not two walls facing each other
+            // the centre before the first push: now, less the first push (the two added, less the second's)
+            const float cx = readFloat(rdram, sp) - (readFloat(rdram, sp + 0x10u) - readFloat(rdram, sp + 0x20u));
+            const float cz = readFloat(rdram, sp + 8u) - (readFloat(rdram, sp + 0x18u) - readFloat(rdram, sp + 0x28u));
+            const float d1 = (cx - readFloat(rdram, first)) * n1x + (cz - readFloat(rdram, first + 8u)) * n1z;
+            const float d2 = (cx - readFloat(rdram, second)) * n2x + (cz - readFloat(rdram, second + 8u)) * n2z;
+            const float t = (d2 - d1) / (1.0f - facing); // moved t along the first's normal: d1 + t = d2 + t * facing
+            if (g_log)
+                std::cerr << "[ring] between two facing walls: fighter 0x" << std::hex << getRegU32(ctx, 20) << " walls 0x"
+                          << first << " 0x" << second << std::dec << ", the centre " << cx << " " << cz << " (" << d1
+                          << " and " << d2 << " in front), the push " << readFloat(rdram, sp + 0x10u) << " "
+                          << readFloat(rdram, sp + 0x18u) << " made " << t * n1x << " " << t * n1z << std::endl;
+            writeFloat(rdram, sp + 0x10u, t * n1x);
+            writeFloat(rdram, sp + 0x18u, t * n1z);
+        }
+
         // 0x12B160: and $v1, $t5, $v1, the direction bits of the walls touched ($t5) kept to the axes the push may use ($v1),
         // with andi $v0, $v1, 0xA (x is pushed) run first as this jal's delay slot and done again here; 5 then says whether z
         // is (0x12B188). A wall carries one direction bit, so a slanted side of the ring would be pushed along one axis only
         // and the wrestler slid along it: on the ring a slanted wall touched ($s7 the first, $fp the second, 0 if none)
-        // pushes along both, straight off it.
+        // pushes along both, straight off it. First, a body between two walls facing each other kept still between them.
         void pushAxes(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
+            centreBetweenFacingWalls(rdram, ctx);
             uint64_t bits = GPR_U64(ctx, 13);
             for (const uint32_t wall : {getRegU32(ctx, 23), getRegU32(ctx, 30)})
                 if ((g_active && wall >= kWallRecords && wall < g_wallsEnd && std::fabs(readFloat(rdram, wall + 0x30u)) > 0.01f &&

@@ -92,6 +92,10 @@ namespace vendetta_cage
     // Where the world place (x, y, z) is across the screen, by the last picture's camera: pan -1 the left edge, 0 the
     // middle, +1 the right edge (held there beyond); false before a picture, or with the place behind the camera.
     bool screenPan(float x, float y, float z, float &pan);
+    // Hell in a Cell: a whipped runner has just crashed into the cell's wall (vendetta_cell.cpp sees the crash start):
+    // cell.json's "wall sounds" started now, on the hit (vendetta_cage_sounds.cpp); the crash's heavy fall after it is
+    // then not played
+    void cellWallCrash(uint8_t *rdram, uint32_t player);
 
     // This match is a cage match (the rule word's 0x8000).
     bool cageMatch(uint8_t *rdram);

@@ -1307,8 +1307,10 @@ namespace vendetta_cage_climb
                 held = kDown; // off the cell's roof: down, letting go at the rope hold
             pressed = 0u;
             // an opponent climbing higher on another side, while this one is still below the top hold: once, at
-            // random, race on or come down (down a hold at a time, letting go at the rope hold) and go and shake
-            if (cl.cpuChoice == 0 && !cl.fromRoof && (c.phase == CAGE_PHASE_HANG || c.phase == CAGE_PHASE_STEP))
+            // random, race on or come down (down a hold at a time, letting go at the rope hold) and go and shake. Not on
+            // the cell: there the computer chose once, as its opponent started up, between climbing too and shaking,
+            // and a climb it chose is kept (the cell's roof is where they meet, not a race over the top)
+            if (cl.cpuChoice == 0 && !cl.fromRoof && !g_cell && (c.phase == CAGE_PHASE_HANG || c.phase == CAGE_PHASE_STEP))
                 for (uint32_t j = 0; j < 4u && cl.cpuChoice == 0; ++j)
                 {
                     const uint32_t other = kFighters + kFighterBytes * j;
