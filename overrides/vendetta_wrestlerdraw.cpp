@@ -62,6 +62,7 @@
 #include "vendetta_gsdraw.h"
 #include "vendetta_mods.h"
 #include "vendetta_store.h"
+#include "vendetta_sway.h"
 #include "vendetta_wrestlers.h"
 #include "runtime/gs/gs_gpu.h"
 
@@ -447,12 +448,22 @@ namespace vendetta_wrestlerdraw
         const uint64_t g_cutoutTest = g_softOff ? (kWrestlerTest | 1u | (5u << 1) | (64u << 4)) : kCutoutTest;
         constexpr uint64_t kSeeThroughAlpha = 0x44u;
 
+        // A vertex of a swaying piece moved this picture: its place already through the camera (what rows 0-3 x the
+        // position give) and its light vector (what rows 4-7 x the normal give), worked out on the moved shape
+        struct SwayedCopy
+        {
+            bool moved = false;
+            float pp[4] = {};
+            float d[4] = {};
+        };
+
         // The part drawn from its stream (the rows already written). `image`: a host image bound to TEX0's address
         // around its triangles (a mod's skin), 0 for none; `cutout`: the alpha test on around them; `soft`: the
-        // triangles touching `grid`'s marked cells kept for the see-through pass. False: not readable (the caller lets
-        // the game draw it).
+        // triangles touching `grid`'s marked cells kept for the see-through pass; `swayed`: per vertex of the stream
+        // (batch by batch, as the kernel reads them) one moved by a sway, drawn from there instead. False: not readable
+        // (the caller lets the game draw it).
         bool drawPart(const uint8_t *p, uint32_t image = 0u, bool cutout = false, std::vector<SoftTri> *soft = nullptr,
-                      const std::vector<uint8_t> *grid = nullptr)
+                      const std::vector<uint8_t> *grid = nullptr, const std::vector<SwayedCopy> *swayed = nullptr)
         {
             const uint8_t *stream = p + (word(p) & ~3u);
             const uint32_t bytes = word(p + 4);
@@ -479,6 +490,7 @@ namespace vendetta_wrestlerdraw
             if (cutout)
                 packet.ad(0x48u, g_cutoutTest); // TEST_2
             std::vector<Out> outs;
+            uint32_t copy = 0; // the stream's vertices so far (a swaying piece's copy number)
             for (const Batch &b : batches)
             {
                 const uint8_t *rows = stream + b.at;
@@ -503,6 +515,16 @@ namespace vendetta_wrestlerdraw
                     std::memcpy(r0, r, 16);
                     std::memcpy(n, r + 16, 16);
                     std::memcpy(pos, r + 32, 16);
+                    if (swayed && copy < swayed->size() && (*swayed)[copy].moved)
+                    {
+                        const SwayedCopy &c = (*swayed)[copy++];
+                        std::memcpy(pp, c.pp, 16);
+                        std::memcpy(d, c.d, 16);
+                        row += v < one ? 3u : 4u;
+                        finish(r0, pp, d, colour, outs[row - (v < one ? 3u : 4u)]);
+                        continue;
+                    }
+                    ++copy;
                     if (v < one)
                     {
                         float P[16], L[16];
@@ -829,12 +851,32 @@ namespace vendetta_wrestlerdraw
             struct Gear
             {
                 std::string name;
+                uint32_t index = 0; // its number in the gear block (the sway block names gear by it)
                 uint32_t at = 0;    // its part, bytes into `file`
                 uint32_t image = 0; // its own picture's host image, 0: the skin
                 bool cutout = false;            // its picture has pixels not solid: drawn as the skin's are
                 std::vector<uint8_t> softGrid; // where they are (kSoftGrid x kSoftGrid over its picture)
             };
             std::vector<Gear> gear;
+            // Its gear that sways (the sway block, slot kSwaySlot): per swaying object its gear pieces (indices into
+            // `gear`), each one's stream vertices' points, the points' held, the links, the triangles, Swing, and per
+            // point the gear and copy its animated place is read from; and the body's balls
+            struct Sway
+            {
+                std::vector<uint32_t> gear; // an index into `gear`, or kSwayAlpha | 6 / 7: the see-through part
+                std::vector<std::vector<uint32_t>> copies;
+                std::vector<float> held;
+                std::vector<int32_t> links, triangles;
+                float swing = 50.0f;
+                std::vector<std::pair<uint32_t, uint32_t>> first; // per point: (its gear in `gear`, a copy)
+            };
+            struct Ball
+            {
+                uint32_t bone = 0; // a body bone
+                float x = 0, y = 0, z = 0, r = 0; // its place in the bone's own frame, its radius
+            };
+            std::vector<Sway> sways;
+            std::vector<Ball> balls;
             const uint8_t *at(int slot) const { return part[slot] >= 0 ? file.data() + part[slot] : nullptr; }
             uint8_t *at(int slot) { return part[slot] >= 0 ? file.data() + part[slot] : nullptr; }
         };
@@ -939,10 +981,20 @@ namespace vendetta_wrestlerdraw
             float x, y, z, c[3];
         };
 
+        // A mod's see-through part's vertex moved by a sway this picture: its place on the screen as FUN_001b49a0 works
+        // it out (x, y over w, z not), and its normal in the world (turned with the sway), lit as the game lights it
+        struct SwayedAlpha
+        {
+            bool moved = false;
+            float x = 0, y = 0, z = 0;
+            float m[3] = {};
+        };
+        std::vector<SwayedAlpha> g_alphaSwayed[4][2]; // per fighter, ALPHA1 / ALPHA2: this picture's (empty: none)
+
         // An ALPHA part's triangles as FUN_001b49a0 draws them: 3 quadwords a vertex (ST, RGBAQ, XYZF2: two words a
         // quadword) into `q`, far to near; `out` (if given) every vertex's results. Returns the triangles drawn.
         uint32_t alphaPacket(uint8_t *rdram, uint32_t part, uint32_t lightAt, uint32_t colourAt, std::vector<uint64_t> &q,
-                             std::vector<AlphaVertex> *out = nullptr)
+                             std::vector<AlphaVertex> *out = nullptr, const std::vector<SwayedAlpha> *swayed = nullptr)
         {
             const uint8_t *p = mem(rdram, part);
             const uint32_t bones = word(p), vertices = word(p + 4), triangles = word(p + 8);
@@ -959,7 +1011,18 @@ namespace vendetta_wrestlerdraw
                 const int32_t a = static_cast<int32_t>(word(r + 0x20)), b = static_cast<int32_t>(word(r + 0x24));
                 AlphaVertex &o = v[i];
                 float d0, d1, d2;
-                if (b == -1)
+                if (swayed && i < swayed->size() && (*swayed)[i].moved)
+                {
+                    // moved by a sway: its place worked out already, its normal (in the world) lit as below
+                    const SwayedAlpha &sw = (*swayed)[i];
+                    o.x = sw.x;
+                    o.y = sw.y;
+                    o.z = sw.z;
+                    d0 = (sw.m[0] * L[0] + sw.m[1] * L[4]) + sw.m[2] * L[8];
+                    d2 = (sw.m[0] * L[2] + sw.m[1] * L[6]) + sw.m[2] * L[10];
+                    d1 = (sw.m[0] * L[1] + sw.m[1] * L[5]) + sw.m[2] * L[9];
+                }
+                else if (b == -1)
                 {
                     // one bone (0x1B4A30-0x1B4C8C)
                     float M[16], N[16];
@@ -1090,10 +1153,12 @@ namespace vendetta_wrestlerdraw
         // A mod's see-through part drawn in FUN_001b2088's place: the packet FUN_001b49a0 would send (TEX0, then the
         // triangles, PRIM 0x25B), with the skin of the mod's body (its TEX0 and host image, as its own triangles have) and
         // the GS state the game has set for its see-through parts (ALPHA_2 0x44, TEST_2 0x5001B)
-        void drawAlpha(uint8_t *rdram, uint32_t part, uint32_t rig, const SeeThroughList &list)
+        void drawAlpha(uint8_t *rdram, uint32_t part, uint32_t rig, const SeeThroughList &list,
+                       const std::vector<SwayedAlpha> *swayed = nullptr)
         {
             std::vector<uint64_t> q;
-            const uint32_t n = alphaPacket(rdram, part, word(mem(rdram, rig + kRigLights)), word(mem(rdram, rig + kRigColours)), q);
+            const uint32_t n = alphaPacket(rdram, part, word(mem(rdram, rig + kRigLights)), word(mem(rdram, rig + kRigColours)), q,
+                                           nullptr, swayed);
             const uint32_t context = list.tex0Reg == 0x06u ? 0u : 1u;
             Packet packet;
             packet.ad(list.tex0Reg, list.tex0);
@@ -1768,6 +1833,7 @@ namespace vendetta_wrestlerdraw
                 }
                 ModModel::Gear g;
                 g.name = name;
+                g.index = n;
                 g.at = static_cast<uint32_t>(p - m.file.data());
                 GSGpuRenderer *renderer = gpu();
                 std::error_code ec;
@@ -1793,6 +1859,177 @@ namespace vendetta_wrestlerdraw
                 std::cerr << m.what << ": gear " << name << ", " << (g.image ? "its own picture" : "on the skin") << std::endl;
                 m.gear.push_back(g);
             }
+        }
+
+        // A mod model's sway block (slot kSwaySlot; the plugin writes it for gear ticked Sways): "SWAY", version 1, the
+        // pieces, the balls; each ball 32 bytes {u32 body bone, f32 x, y, z (in the bone's frame), f32 radius, 0, 0, 0};
+        // each piece {u32 its bytes, u32 gear pieces k, u32 points, u32 links, u32 triangles, f32 Swing, 0, 0}, k u32
+        // gear numbers (the gear block's), k u32 copy counts, the points' held (f32), the links (2 u32), the triangles
+        // (3 u32), then each gear piece's copies (u32 points, 0xFFFFFFFF none): the point of every vertex of its stream,
+        // batch by batch as the kernel reads them. A piece that doesn't fit its gear is left out (a line in mods.log),
+        // its gear drawn as it is.
+        constexpr int kSwaySlot = 20;
+        constexpr uint32_t kSwayMagic = 0x59415753u; // "SWAY"
+        constexpr uint32_t kNoPoint = 0xFFFFFFFFu;
+        // a piece's gear number naming one of the game's see-through parts instead (a mod built on a game model keeping
+        // its see-through hair): 0xFFFF0000 | its slot (6 / 7); kept in Sway::gear as kSwayAlpha | the slot
+        constexpr uint32_t kSwayAlphaNumber = 0xFFFF0000u, kSwayAlpha = 0x80000000u;
+
+        // the vertices of a part's stream (every batch's one-bone and two-bone ones), or ~0 when it can't be read
+        uint32_t streamVertices(const uint8_t *p)
+        {
+            const uint8_t *stream = p + (word(p) & ~3u);
+            uint32_t setupRows = 0, total = 0;
+            std::vector<Batch> batches;
+            if (!readStream(stream, word(p + 4), setupRows, batches))
+                return ~0u;
+            for (const Batch &b : batches)
+                total += (word(stream + b.at) & 0xFFFFu) + (word(stream + b.at + 4) & 0xFFFFu);
+            return total;
+        }
+
+        void loadSway(ModModel &m)
+        {
+            const uint8_t *block = m.at(kSwaySlot);
+            if (!block)
+                return;
+            const uint32_t size = m.partSize[kSwaySlot];
+            auto bad = [&](const char *why) {
+                vendetta_mods::problem() << m.what << ": its sway block " << why << ": its gear drawn without swaying" << std::endl;
+                m.sways.clear();
+                m.balls.clear();
+            };
+            if (size < 16u || word(block) != kSwayMagic || word(block + 4) != 1u)
+                return bad("can't be read (not the plugin's, or damaged)");
+            const uint32_t pieces = word(block + 8), balls = word(block + 12);
+            if (balls > (size - 16u) / 32u)
+                return bad("is damaged");
+            uint32_t o = 16u;
+            for (uint32_t b = 0; b < balls; ++b, o += 32u)
+            {
+                ModModel::Ball ball;
+                ball.bone = word(block + o);
+                ball.x = real(block + o + 4);
+                ball.y = real(block + o + 8);
+                ball.z = real(block + o + 12);
+                ball.r = real(block + o + 16);
+                if (ball.bone < kBodyBones && std::isfinite(ball.x) && std::isfinite(ball.y) && std::isfinite(ball.z) &&
+                    std::isfinite(ball.r) && ball.r > 0.0f)
+                    m.balls.push_back(ball);
+            }
+            for (uint32_t n = 0; n < pieces; ++n)
+            {
+                if (o + 32u > size)
+                    return bad("is damaged");
+                const uint32_t bytes = word(block + o), k = word(block + o + 4), points = word(block + o + 8);
+                const uint32_t links = word(block + o + 12), tris = word(block + o + 16);
+                const uint64_t need = 32ull + 8ull * k + 4ull * points + 8ull * links + 12ull * tris;
+                if (bytes < need || bytes > size - o || k == 0u || points == 0u)
+                    return bad("is damaged");
+                ModModel::Sway sw;
+                sw.swing = real(block + o + 20);
+                const uint8_t *q = block + o + 32u;
+                std::vector<uint32_t> gearNumbers(k), counts(k);
+                for (uint32_t i = 0; i < k; ++i)
+                    gearNumbers[i] = word(q + 4u * i);
+                q += 4u * k;
+                uint64_t copies = 0;
+                for (uint32_t i = 0; i < k; ++i)
+                    copies += counts[i] = word(q + 4u * i);
+                q += 4u * k;
+                if (bytes != need + 4ull * copies)
+                    return bad("is damaged");
+                sw.held.resize(points);
+                for (uint32_t i = 0; i < points; ++i)
+                    sw.held[i] = real(q + 4u * i);
+                q += 4u * points;
+                sw.links.resize(2u * links);
+                for (uint32_t i = 0; i < 2u * links; ++i)
+                    sw.links[i] = static_cast<int32_t>(word(q + 4u * i));
+                q += 8u * links;
+                sw.triangles.resize(3u * tris);
+                for (uint32_t i = 0; i < 3u * tris; ++i)
+                    sw.triangles[i] = static_cast<int32_t>(word(q + 4u * i));
+                q += 12u * tris;
+                const char *wrong = nullptr;
+                for (int32_t x : sw.links)
+                    if (x < 0 || static_cast<uint32_t>(x) >= points)
+                        wrong = "names a point it hasn't";
+                for (int32_t x : sw.triangles)
+                    if (x < 0 || static_cast<uint32_t>(x) >= points)
+                        wrong = "names a point it hasn't";
+                sw.first.assign(points, {~0u, ~0u});
+                std::string names;
+                for (uint32_t i = 0; i < k && !wrong; ++i)
+                {
+                    // the gear piece of that number, if it was drawn at all; or a see-through part
+                    uint32_t at = ~0u;
+                    const bool alpha = (gearNumbers[i] & 0xFFFF0000u) == kSwayAlphaNumber;
+                    const int alphaSlot = static_cast<int>(gearNumbers[i] & 0xFFFFu);
+                    if (!alpha)
+                        for (uint32_t g = 0; g < m.gear.size(); ++g)
+                            if (m.gear[g].index == gearNumbers[i])
+                                at = g;
+                    std::vector<uint32_t> list(counts[i]);
+                    for (uint32_t c = 0; c < counts[i]; ++c)
+                        list[c] = word(q + 4u * c);
+                    q += 4u * counts[i];
+                    if (alpha)
+                    {
+                        const uint8_t *a = alphaSlot == kAlpha1 || alphaSlot == kAlpha2 ? m.at(alphaSlot) : nullptr;
+                        if (!a || m.partSize[alphaSlot] < 0x20u || word(a + 4) != counts[i])
+                        {
+                            wrong = "doesn't fit its see-through part (written again without it?)";
+                            break;
+                        }
+                        at = kSwayAlpha | static_cast<uint32_t>(alphaSlot);
+                    }
+                    else if (at == ~0u)
+                    {
+                        wrong = "names gear that isn't drawn";
+                        break;
+                    }
+                    else if (streamVertices(m.file.data() + m.gear[at].at) != counts[i])
+                    {
+                        wrong = "doesn't fit its gear (the gear was written again without it?)";
+                        break;
+                    }
+                    for (uint32_t c = 0; c < counts[i]; ++c)
+                    {
+                        if (list[c] == kNoPoint)
+                            continue;
+                        if (list[c] >= points)
+                        {
+                            wrong = "names a point it hasn't";
+                            break;
+                        }
+                        if (sw.first[list[c]].first == ~0u)
+                            sw.first[list[c]] = {static_cast<uint32_t>(sw.gear.size()), c};
+                    }
+                    sw.gear.push_back(at);
+                    sw.copies.push_back(std::move(list));
+                    names += (names.empty() ? "" : ", ") +
+                             ((at & kSwayAlpha) ? "see-through part " + std::to_string(alphaSlot == kAlpha1 ? 1 : 2)
+                                                : m.gear[at].name);
+                }
+                o += bytes;
+                if (wrong)
+                {
+                    vendetta_mods::problem() << m.what << ": its sway " << (n + 1) << " " << wrong << ": drawn without swaying"
+                                             << std::endl;
+                    continue;
+                }
+                // a point no copy draws: on the first drawn point's place each picture (it can't be seen; it only keeps
+                // its links)
+                for (auto &f : sw.first)
+                    if (f.first == ~0u)
+                        f = {0u, 0u};
+                std::cerr << m.what << ": sways: " << names << " (" << points << " points, " << links << " links, Swing "
+                          << sw.swing << ")" << std::endl;
+                m.sways.push_back(std::move(sw));
+            }
+            if (!m.sways.empty())
+                std::cerr << m.what << ": " << m.balls.size() << " balls on the body for the swaying gear" << std::endl;
         }
 
         // A mod's model read and checked: the game's format (WRS); glTF to come. Anything wrong: a line in mods.log and
@@ -1882,6 +2119,7 @@ namespace vendetta_wrestlerdraw
                 return m;
             }
             loadGear(*m, files);
+            loadSway(*m);
             m->ok = true;
             std::cerr << what << ": read (" << m->file.size() / 1024 << " KB)" << std::endl;
             return m;
@@ -2182,6 +2420,21 @@ namespace vendetta_wrestlerdraw
             g_originalPose(rdram, ctx, runtime);
         }
 
+        // A mod fighter's see-through part of `slot` (ALPHA1 / ALPHA2) as the game posed it this picture: this fighter's own
+        // copy (posed in its pose call), else the one placed for the model; 0 when the model behind doesn't reach it
+        uint32_t alphaPartFor(uint8_t *rdram, uint32_t fighter, const ModModel *m, int slot)
+        {
+            const uint32_t rig = kRigs + kRigSize * (fighter & 3u);
+            const uint32_t carrier = word(mem(rdram, rig + kRigModel));
+            if (!carrier)
+                return 0;
+            const auto own = g_pointed.find(carrier);
+            const uint32_t part = own != g_pointed.end() && own->second.alphaOf == m && own->second.alpha[slot]
+                                      ? own->second.alpha[slot]
+                                      : m->placedAt[slot];
+            return part && slotTarget(carrier, slot) == part ? part : 0;
+        }
+
         // FUN_001b2088(fighter) for a mod model: its own see-through parts (ALPHA1, then ALPHA2), as the game draws a game
         // model's, High Poly only (the game's test at 0x1B20B8), each the part the model behind's slot word reaches (the
         // mod's, posed this picture by the game); then its triangles touching partly clear skin, High Poly or not
@@ -2196,15 +2449,14 @@ namespace vendetta_wrestlerdraw
                 const uint32_t carrier = word(mem(rdram, rig + kRigModel));
                 if (!g_alphaCheck && carrier && (word(mem(rdram, rig + kRigFlags)) & 1u))
                     for (int slot : {kAlpha1, kAlpha2})
-                    {
-                        // this fighter's own copy (posed in its pose call), else the one placed for the model
-                        const auto own = g_pointed.find(carrier);
-                        const uint32_t part = own != g_pointed.end() && own->second.alphaOf == m && own->second.alpha[slot]
-                                                  ? own->second.alpha[slot]
-                                                  : m->placedAt[slot];
-                        if (part && slotTarget(carrier, slot) == part)
-                            drawAlpha(rdram, part, rig, list);
-                    }
+                        if (const uint32_t part = alphaPartFor(rdram, fighter, m, slot))
+                        {
+                            const std::vector<SwayedAlpha> &swayed = g_alphaSwayed[fighter & 3u][slot == kAlpha1 ? 0 : 1];
+                            drawAlpha(rdram, part, rig, list, swayed.empty() ? nullptr : &swayed);
+                        }
+                // used once: a picture whose body wasn't drawn mustn't take this one's
+                g_alphaSwayed[fighter & 3u][0].clear();
+                g_alphaSwayed[fighter & 3u][1].clear();
                 if (list.pending)
                     drawSeeThrough(list, kSeeThroughTest);
                 list.pending = false;
@@ -2219,6 +2471,333 @@ namespace vendetta_wrestlerdraw
                 return;
             }
             g_originalSeeThrough(rdram, ctx, runtime);
+        }
+
+        // ------------------------------------------------------------------ gear that sways
+
+        // VENDETTA_SWAY=0: swaying gear drawn as plain gear (a test); VENDETTA_SWAYLOG=1: a line a second per fighter
+        const bool g_swayOff = [] { const char *v = std::getenv("VENDETTA_SWAY"); return v && v[0] == '0'; }();
+        const bool g_swayLog = [] { const char *v = std::getenv("VENDETTA_SWAYLOG"); return v && v[0] && v[0] != '0'; }();
+        constexpr uint32_t kView = 0x258000u, kProjection = 0x258040u; // the picture's camera (row vectors)
+        constexpr uint32_t kFrames = 0x258134u;   // the game's frame counter (counted at each vertical blank's flip)
+        constexpr uint32_t kMatchStep = 0x22FBD4u; // this picture's time step (1 at full speed, 0 paused)
+        constexpr uint32_t kReplay = 0x295628u;   // u16: 0x20 for one picture when a replay's pass starts
+        constexpr uint32_t kFighterFloor = 0xD0u; // a fighter's anchor's height: the floor under it
+        constexpr uint32_t kSwayGap = 6u;         // not drawn for more frames than this: put back on its pose
+
+        // Per fighter: its swaying gear's state (one per swaying piece), never per model (one record on two fighters
+        // shares one model)
+        struct SwayRun
+        {
+            const ModModel *m = nullptr;
+            uint32_t frame = 0;
+            bool seen = false;
+            std::vector<std::vector<float>> state;
+            uint32_t resets = 0, steps = 0;
+            float moved = 0.0f;
+            Clock::time_point logged{};
+        };
+        SwayRun g_swayRun[4];
+
+        // [a, 1] x M (row vectors), the x, y, z, w out
+        void rowTimes(const float a[3], float w, const float m[16], float out[4])
+        {
+            for (int c = 0; c < 4; ++c)
+                out[c] = a[0] * m[c] + a[1] * m[4 + c] + a[2] * m[8 + c] + w * m[12 + c];
+        }
+
+        // A gear part's bones in the world for each segment, as writeGearRows' rows but without the camera: W = the
+        // step x the bone's + 0x110 (a gear vertex into the world), N = the same with their translations zeroed (its
+        // normal). False: a bone's part isn't posed.
+        bool gearWorld(const uint8_t *const posed[8], const uint8_t *layout, std::vector<float> &W, std::vector<float> &N)
+        {
+            const uint32_t bones = word(layout + 8);
+            W.assign(16u * 32u, 0.0f);
+            N.assign(16u * 32u, 0.0f);
+            for (uint32_t k = 0; k < bones; ++k)
+            {
+                const uint8_t *rec = layout + 0x10 + 0x190 * k;
+                const int32_t segment = static_cast<int32_t>(word(rec + 8));
+                if (segment < 0)
+                    continue;
+                if (segment >= 32)
+                    return false;
+                const uint32_t src = word(rec + 12), slot = src >> 16, n = src & 0xFFFFu;
+                const uint8_t *part = slot < 8u ? posed[slot] : nullptr;
+                if (!part || n >= word(part + 8))
+                    return false;
+                const uint8_t *bone = part + 0x10 + 0x190 * n;
+                float step[16], m[16];
+                std::memcpy(step, rec + 0x10, 64);
+                std::memcpy(m, bone + 0x110, 64);
+                multiply(step, m); // step x + 0x110
+                std::memcpy(&W[16u * segment], step, 64);
+                std::memcpy(&N[16u * segment], step, 64);
+                N[16u * segment + 12] = N[16u * segment + 13] = N[16u * segment + 14] = 0.0f;
+            }
+            return true;
+        }
+
+        // Each vertex of a gear part's stream in the world: its place and normal (each bone's result times its weight,
+        // added), batch by batch as the kernel reads them. False: not readable.
+        bool gearPlaces(const uint8_t *p, const std::vector<float> &W, const std::vector<float> &N,
+                        std::vector<float> &places, std::vector<float> &normals)
+        {
+            const uint8_t *stream = p + (word(p) & ~3u);
+            uint32_t setupRows = 0;
+            std::vector<Batch> batches;
+            if (!readStream(stream, word(p + 4), setupRows, batches))
+                return false;
+            places.clear();
+            normals.clear();
+            auto segmentOf = [](uint32_t address, uint32_t &seg) {
+                const uint32_t a = address & 0xFFFFu;
+                if (a < 0x40u || (a - 0x40u) % 8u)
+                    return false;
+                seg = (a - 0x40u) / 8u;
+                return seg < 32u;
+            };
+            for (const Batch &b : batches)
+            {
+                const uint8_t *rows = stream + b.at;
+                const uint32_t one = word(rows) & 0xFFFFu, two = word(rows + 4) & 0xFFFFu;
+                uint32_t row = 1;
+                for (uint32_t v = 0; v < one + two; ++v)
+                {
+                    const uint8_t *r = rows + 16u * row;
+                    if (16u * (row + (v < one ? 3u : 4u)) > 16u * b.rows)
+                        return false;
+                    const float pos[3] = {real(r + 32), real(r + 36), real(r + 40)};
+                    const float nrm[3] = {real(r + 16), real(r + 20), real(r + 24)};
+                    float pw[4] = {}, nw[4] = {};
+                    uint32_t bones[2] = {};
+                    float weights[2] = {1.0f, 0.0f};
+                    int count = 1;
+                    if (v < one)
+                    {
+                        if (!segmentOf(word(r + 12), bones[0]))
+                            return false;
+                        row += 3;
+                    }
+                    else
+                    {
+                        if (!segmentOf(word(r + 48), bones[0]) || !segmentOf(word(r + 56), bones[1]))
+                            return false;
+                        weights[0] = real(r + 52);
+                        weights[1] = real(r + 60);
+                        count = 2;
+                        row += 4;
+                    }
+                    for (int k = 0; k < count; ++k)
+                    {
+                        float a[4], c[4];
+                        rowTimes(pos, 1.0f, &W[16u * bones[k]], a);
+                        rowTimes(nrm, 1.0f, &N[16u * bones[k]], c);
+                        for (int i = 0; i < 4; ++i)
+                        {
+                            pw[i] += a[i] * weights[k];
+                            nw[i] += c[i] * weights[k];
+                        }
+                    }
+                    places.insert(places.end(), {pw[0], pw[1], pw[2]});
+                    normals.insert(normals.end(), {nw[0], nw[1], nw[2]});
+                }
+            }
+            return true;
+        }
+
+        // v turned by the quaternion q (x, y, z, w), its length kept
+        void turnBy(const float q[4], const float v[3], float out[3])
+        {
+            const float t[3] = {2.0f * (q[1] * v[2] - q[2] * v[1]), 2.0f * (q[2] * v[0] - q[0] * v[2]),
+                                2.0f * (q[0] * v[1] - q[1] * v[0])};
+            out[0] = v[0] + q[3] * t[0] + (q[1] * t[2] - q[2] * t[1]);
+            out[1] = v[1] + q[3] * t[1] + (q[2] * t[0] - q[0] * t[2]);
+            out[2] = v[2] + q[3] * t[2] + (q[0] * t[1] - q[1] * t[0]);
+        }
+
+        // This picture's sway for a mod fighter's swaying gear: each piece's points stepped from where they were (the
+        // shared rules, vendetta_sway.cpp), then every copy of a point not fully held given its moved place through
+        // the camera and its turned normal through the fighter's light (`swayed`, per gear piece of the model)
+        void swayGear(uint8_t *rdram, const ModModel &m, uint32_t fighter, const uint8_t *const posed[8],
+                      const uint8_t *light, std::vector<std::vector<SwayedCopy>> &swayed)
+        {
+            g_alphaSwayed[fighter & 3u][0].clear();
+            g_alphaSwayed[fighter & 3u][1].clear();
+            if (g_swayOff || m.sways.empty())
+                return;
+            SwayRun &run = g_swayRun[fighter & 3u];
+            bool reset = false;
+            if (run.m != &m || run.state.size() != m.sways.size())
+            {
+                run.m = &m;
+                run.state.assign(m.sways.size(), {});
+                reset = true;
+            }
+            const uint32_t frame = word(mem(rdram, kFrames));
+            if (run.seen && frame - run.frame > kSwayGap)
+                reset = true; // not drawn a while (hidden, another scene)
+            run.frame = frame;
+            run.seen = true;
+            if (mem(rdram, kReplay)[0] & 0x20u)
+                reset = true; // a replay's pass starts: the poses jump back
+            const float step = real(mem(rdram, kMatchStep));
+            const float floor = real(mem(rdram, kFighters + kFighterSize * fighter + kFighterFloor));
+            float view[16], projection[16], lightM[16];
+            std::memcpy(view, mem(rdram, kView), 64);
+            std::memcpy(projection, mem(rdram, kProjection), 64);
+            std::memcpy(lightM, light, 64);
+            // the body's balls on its posed bones (their + 0xD0, the world), sized as the bone is (the size class)
+            std::vector<SwayBall> balls;
+            const uint8_t *body = posed[kBody];
+            for (const ModModel::Ball &b : m.balls)
+            {
+                if (b.bone >= word(body + 8))
+                    continue;
+                float d0[16];
+                std::memcpy(d0, body + 0x10 + 0x190 * b.bone + 0xD0, 64);
+                const float at[3] = {b.x, b.y, b.z};
+                float c[4];
+                rowTimes(at, 1.0f, d0, c);
+                const float size = std::sqrt(d0[0] * d0[0] + d0[1] * d0[1] + d0[2] * d0[2]);
+                balls.push_back({c[0], c[1], c[2], b.r * (size > 0.0f ? size : 1.0f)});
+            }
+            float farthest = 0.0f;
+            for (size_t n = 0; n < m.sways.size(); ++n)
+            {
+                const ModModel::Sway &sw = m.sways[n];
+                // every gear piece of it in the world this picture
+                std::vector<std::vector<float>> places(sw.gear.size()), normals(sw.gear.size());
+                bool ok = true;
+                for (size_t g = 0; g < sw.gear.size() && ok; ++g)
+                {
+                    if (sw.gear[g] & kSwayAlpha)
+                    {
+                        // a see-through part, posed by the game: each vertex (one or two of its own bones) in the world
+                        // by its bones' + 0x110 (the inverse bind times the world), its normal by their turn
+                        const uint32_t at = alphaPartFor(rdram, fighter, &m, static_cast<int>(sw.gear[g] & 0xFFu));
+                        ok = at != 0u;
+                        if (!ok)
+                            break;
+                        const uint8_t *a = mem(rdram, at);
+                        const uint32_t bones = word(a), vertices = word(a + 4);
+                        const uint8_t *bone0 = a + 0x20, *vertex0 = bone0 + 0x190u * bones;
+                        ok = vertices == sw.copies[g].size();
+                        for (uint32_t i = 0; ok && i < vertices; ++i)
+                        {
+                            const uint8_t *r = vertex0 + 0x48u * i;
+                            const float pos[3] = {real(r), real(r + 4), real(r + 8)};
+                            const float nrm[3] = {real(r + 0xC), real(r + 0x10), real(r + 0x14)};
+                            const int32_t ba = static_cast<int32_t>(word(r + 0x20)), bb = static_cast<int32_t>(word(r + 0x24));
+                            if (ba < 0 || static_cast<uint32_t>(ba) >= bones || (bb != -1 && (bb < 0 || static_cast<uint32_t>(bb) >= bones)))
+                            {
+                                ok = false;
+                                break;
+                            }
+                            float pw[3] = {}, nw[3] = {};
+                            const int32_t which[2] = {ba, bb};
+                            const float weights[2] = {bb == -1 ? 1.0f : real(r + 0x28), bb == -1 ? 0.0f : real(r + 0x2C)};
+                            for (int k = 0; k < (bb == -1 ? 1 : 2); ++k)
+                            {
+                                float M[16], c[4];
+                                std::memcpy(M, bone0 + 0x190u * uint32_t(which[k]) + 0x110u, 64);
+                                rowTimes(pos, 1.0f, M, c);
+                                for (int j = 0; j < 3; ++j)
+                                {
+                                    pw[j] += c[j] * weights[k];
+                                    nw[j] += (nrm[0] * M[j] + nrm[1] * M[4 + j] + nrm[2] * M[8 + j]) * weights[k];
+                                }
+                            }
+                            places[g].insert(places[g].end(), {pw[0], pw[1], pw[2]});
+                            normals[g].insert(normals[g].end(), {nw[0], nw[1], nw[2]});
+                        }
+                        continue;
+                    }
+                    const uint8_t *part = m.file.data() + m.gear[sw.gear[g]].at;
+                    std::vector<float> W, N;
+                    ok = gearWorld(posed, part, W, N) && gearPlaces(part, W, N, places[g], normals[g]) &&
+                         places[g].size() == 3u * sw.copies[g].size();
+                }
+                if (!ok)
+                    continue; // drawn as plain gear this picture
+                const uint32_t points = static_cast<uint32_t>(sw.held.size());
+                std::vector<float> animated(3u * points);
+                for (uint32_t i = 0; i < points; ++i)
+                {
+                    const auto [g, c] = sw.first[i];
+                    std::memcpy(&animated[3u * i], &places[g][3u * c], 12);
+                }
+                std::vector<float> &state = run.state[n];
+                state.resize(static_cast<size_t>(sway_state_floats(static_cast<int32_t>(points))), 0.0f);
+                const SwayPiece piece{static_cast<int32_t>(points), static_cast<int32_t>(sw.links.size() / 2),
+                                      static_cast<int32_t>(sw.triangles.size() / 3), sw.held.data(), sw.links.data(),
+                                      sw.triangles.data(), sw.swing};
+                const SwayPicture picture{step, floor, reset ? 1 : 0, static_cast<int32_t>(balls.size()), balls.data()};
+                std::vector<float> moved(3u * points), turns(4u * points);
+                const SwayResult result = sway_step(&piece, state.data(), animated.data(), &picture, moved.data(), turns.data());
+                run.resets += result.reset ? 1u : 0u;
+                farthest = std::max(farthest, result.moved);
+                for (size_t g = 0; g < sw.gear.size(); ++g)
+                {
+                    if (sw.gear[g] & kSwayAlpha)
+                    {
+                        // a see-through part's moved vertices: kept for the see-through pass later this picture
+                        std::vector<SwayedAlpha> &out = g_alphaSwayed[fighter & 3u][(sw.gear[g] & 0xFFu) == uint32_t(kAlpha1) ? 0 : 1];
+                        out.assign(sw.copies[g].size(), SwayedAlpha{});
+                        for (size_t c = 0; c < sw.copies[g].size(); ++c)
+                        {
+                            const uint32_t pt = sw.copies[g][c];
+                            if (pt == kNoPoint || sw.held[pt] >= 0.999f)
+                                continue;
+                            SwayedAlpha &sa = out[c];
+                            float camera[4], clip[4];
+                            rowTimes(&moved[3u * pt], 1.0f, view, camera);
+                            const float cam3[3] = {camera[0], camera[1], camera[2]};
+                            rowTimes(cam3, camera[3], projection, clip);
+                            if (clip[3] == 0.0f)
+                                continue;
+                            sa.x = clip[0] * (1.0f / clip[3]);
+                            sa.y = clip[1] * (1.0f / clip[3]);
+                            sa.z = clip[2];
+                            turnBy(&turns[4u * pt], &normals[g][3u * c], sa.m);
+                            sa.moved = true;
+                        }
+                        continue;
+                    }
+                    std::vector<SwayedCopy> &out = swayed[sw.gear[g]];
+                    out.assign(sw.copies[g].size(), SwayedCopy{});
+                    for (size_t c = 0; c < sw.copies[g].size(); ++c)
+                    {
+                        const uint32_t pt = sw.copies[g][c];
+                        if (pt == kNoPoint || sw.held[pt] >= 0.999f)
+                            continue; // fully held: today's exact path
+                        SwayedCopy &sc = out[c];
+                        float camera[4];
+                        rowTimes(&moved[3u * pt], 1.0f, view, camera);
+                        const float cam3[3] = {camera[0], camera[1], camera[2]};
+                        rowTimes(cam3, camera[3], projection, sc.pp);
+                        float turned[3];
+                        turnBy(&turns[4u * pt], &normals[g][3u * c], turned);
+                        rowTimes(turned, 1.0f, lightM, sc.d);
+                        sc.moved = true;
+                    }
+                }
+            }
+            ++run.steps;
+            run.moved = std::max(run.moved, farthest);
+            if (g_swayLog)
+            {
+                const auto now = Clock::now();
+                if (now - run.logged >= std::chrono::seconds(1))
+                {
+                    std::cerr << "[sway] fighter " << fighter << ": " << m.sways.size() << " swaying, " << run.steps
+                              << " steps, step " << step << ", farthest from its pose " << run.moved << ", resets "
+                              << run.resets << ", balls " << balls.size() << ", floor " << floor << std::endl;
+                    run.logged = now;
+                    run.steps = 0;
+                    run.moved = 0.0f;
+                }
+            }
         }
 
         // The body's call for a mod fighter: its body, hands and face, each with the posed bones of the game's part of the
@@ -2271,23 +2850,28 @@ namespace vendetta_wrestlerdraw
             // mod's own parts it posed); its own picture or the skin. A picture with pixels not solid is drawn as the
             // skin is: its solid pixels now, the triangles touching the others kept for the see-through pass (with the
             // body's, one far-to-near order), each with its own picture
+            const uint8_t *posedParts[8] = {};
+            posedParts[kBody] = body;
+            for (int slot : {kFace, kLeftHand, kRightHand})
+                if (m.at(slot))
+                    if (const uint32_t at = slotTarget(carrier, slot))
+                        posedParts[slot] = mem(rdram, at);
+            // what sways: the gear's moved vertices this picture (none: drawn as plain gear), the see-through parts' kept
+            // for the see-through pass
+            std::vector<std::vector<SwayedCopy>> swayed(m.gear.size());
+            swayGear(rdram, m, fighter, posedParts, light, swayed);
             if (!m.gear.empty())
             {
-                const uint8_t *posedParts[8] = {};
-                posedParts[kBody] = body;
-                for (int slot : {kFace, kLeftHand, kRightHand})
-                    if (m.at(slot))
-                        if (const uint32_t at = slotTarget(carrier, slot))
-                            posedParts[slot] = mem(rdram, at);
-                for (const ModModel::Gear &g : m.gear)
+                for (size_t gi = 0; gi < m.gear.size(); ++gi)
                 {
+                    const ModModel::Gear &g = m.gear[gi];
                     uint8_t *part = m.file.data() + g.at;
                     uint8_t *stream = part + (word(part) & ~3u);
                     std::memcpy(stream + 0x30u, tex0, 16);
                     const bool cutout = g.image ? g.cutout : m.cutout;
                     if (writeGearRows(posedParts, part, light, colours, stream))
                         drawPart(part, g.image ? g.image : m.image, cutout, cutout && !g_softOff ? &list.tris : nullptr,
-                                 g.image ? &g.softGrid : &m.softGrid);
+                                 g.image ? &g.softGrid : &m.softGrid, swayed[gi].empty() ? nullptr : &swayed[gi]);
                 }
             }
             if (!list.tris.empty())
