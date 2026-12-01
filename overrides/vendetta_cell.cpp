@@ -567,8 +567,8 @@ namespace vendetta_cell_walls
     };
     RunAtEdge g_runAtEdge[4];
     bool edgeNear(float x, float z, float within, float &ex, float &ez, float &nx, float &nz, float &dist, bool &hole);
-    constexpr uint32_t kTeeter = 0x326Cu, kBalancing = 0x326Du, kBackFromEdge = 0x326Eu; // the cell's own clips
-    constexpr uint32_t kTeeterBack = 0x326Fu, kBalancingBack = 0x3270u, kForwardFromEdge = 0x3271u; // the other way round
+    // the cell's own clips: the teeter, the balance and back from the edge in one; the other way round (its back to it)
+    constexpr uint32_t kBalanceClip = 0x326Cu, kBalanceClipBack = 0x326Fu;
     constexpr uint32_t kFallFaceFirst = 0x3272u, kFallBackward = 0x3273u; // knocked off: into the lying poses 52 / 51
     // The wall a whipped fighter hits (cell.json's "wall sounds"): the wall a fighter touches, +0x7A0 (kept by the push
     // FUN_0012ACC8 and the probe FUN_0012B600), remembered while it runs (8), is whipped (65) or crashes (66), and
@@ -1280,8 +1280,7 @@ namespace vendetta_cell_walls
         // a stagger: as it faces, its back to the way down the other way round
         const float facing = readFloat(rdram, f + kFacing) * 3.14159265f / 180.0f;
         const bool backward = !run && std::sin(facing) * nx + std::cos(facing) * nz < 0.0f;
-        for (uint32_t clip : {kTeeter, kBalancing, kBackFromEdge, kTeeterBack, kBalancingBack, kForwardFromEdge, kFallFaceFirst,
-                              kFallBackward})
+        for (uint32_t clip : {kBalanceClip, kBalanceClipBack, kFallFaceFirst, kFallBackward})
             if (!vendetta_animations_cageClip(clip))
                 return; // the cell's balance clips not there: as before
         Balance &b = g_balance[player];
@@ -1911,7 +1910,8 @@ namespace vendetta_cell_walls
     }
 
     // The balance in state 102, each picture: placed facing the way down, the feet cell.json's distance from the edge,
-    // 326C (teetering, blended in), then 326D (balancing, once), then 326E (back from the edge) and standing. A hit or a grab changes the state (the game's): balanceWatch sees it.
+    // 326C (teetering, balancing, back from the edge: one clip, blended in; 326F its back to the edge), then standing.
+    // A hit or a grab changes the state (the game's): balanceWatch sees it.
     void balanceState(uint8_t *rdram, R5900Context *ctx, uint32_t f, uint32_t player)
     {
         Balance &b = g_balance[player];
@@ -1931,7 +1931,7 @@ namespace vendetta_cell_walls
             const float by = (b.ex - ax) * b.nx + (b.ez - az) * b.nz - g_numbers.balanceFeet;
             moveBy(rdram, f, b.nx * by, 0.0f, b.nz * by);
             b.step = 1;
-            finish(rdram, ctx, f, b.backward ? kTeeterBack : kTeeter, 2u);
+            finish(rdram, ctx, f, b.backward ? kBalanceClipBack : kBalanceClip, 2u);
             return;
         }
         if (readFloat(rdram, f + kRemaining) > 0.0f)
@@ -1939,20 +1939,8 @@ namespace vendetta_cell_walls
             ctx->pc = getRegU32(ctx, 31);
             return;
         }
-        if (b.step == 1)
-        {
-            b.step = 2;
-            finish(rdram, ctx, f, b.backward ? kBalancingBack : kBalancing, 0u);
-            return;
-        }
-        if (b.step == 2)
-        {
-            b.step = 3;
-            std::cerr << "[cell] balance: player " << player << " steps " << (b.backward ? "forward" : "back")
-                      << " from the edge (not hit in " << b.pictures / 60.0f << " s)" << std::endl;
-            finish(rdram, ctx, f, b.backward ? kForwardFromEdge : kBackFromEdge, 2u);
-            return;
-        }
+        std::cerr << "[cell] balance: player " << player << " stepped " << (b.backward ? "forward" : "back")
+                  << " from the edge (not hit in " << b.pictures / 60.0f << " s)" << std::endl;
         b = Balance();
         setState(rdram, f, kStanding);
         finish(rdram, ctx, f, 0u);

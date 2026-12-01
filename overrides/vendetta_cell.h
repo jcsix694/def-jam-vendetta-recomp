@@ -186,8 +186,8 @@ namespace vendetta_cell
     bool holeDetour(float x, float z, float gx, float gz, float margin, float &wx, float &wz);
     // a fighter's slam landing it over the hole (from the clip's impact): it falls through
     void fallIntoHole(uint8_t *rdram, uint32_t fighter, const char *why);
-    // The balance at an edge (the roof's edge or a hole's rim, both shapes; the cell's own clips 326C teetering, 326D
-    // balancing (a loop), 326E back from the edge, in state 102): a fighter balancing there now
+    // The balance at an edge (the roof's edge or a hole's rim, both shapes; the cell's own clip 326C, teetering,
+    // balancing and back from the edge in one, 326F with its back to the edge, in state 102): a fighter balancing there now
     bool balancing(uint8_t *rdram, uint32_t fighter);
     void setOnRoof(uint8_t *rdram, uint32_t fighter, bool onIt);
     float roofHeight();
