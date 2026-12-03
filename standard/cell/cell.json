@@ -2,7 +2,7 @@
   "numbers": {
     "the cell's walls from the middle": 62,
     "the cell's height": 58.6667,
-    "six sides, the side corners from the middle": 64,
+    "six sides, the side corners from the middle": 71.5914,
     "the door's taps": 60,
     "breaking the door, momentum": 20,
     "computer: a climb's chance a second": 0.02,
@@ -26,10 +26,14 @@
     "the balance: a run starts it this near an edge": 8,
     "the balance: a stagger starts it this near an edge": 6,
     "the balance: the feet from the edge": 2.5,
+    "the balance: facing the drop, the feet from the edge": 5.5,
+    "the balance: at a hole, kept from its corners": 5,
     "the balance: a fall off the roof's edge lands this far out": 6,
-    "the balance: knocked off, up at the start": 0.5,
+    "the balance: knocked off, up at the start": -0.3,
     "the balance: knocked off, out a picture": 0.35,
     "the balance: knocked off, the hit before the fall (pictures)": 14,
+    "the balance: knocked off, times gravity": 5,
+    "the balance: knocked off, easing into the fall (pictures)": 0,
     "the balance: the turn to the edge (degrees a picture)": 30,
     "the balance: lying, the body toward the drop": 10,
     "the balance: lying, the body away from the drop": 8.6,
@@ -48,6 +52,13 @@
     "3242": [
       {
         "from": 0,
+        "to": "end",
+        "what": "screen shake"
+      }
+    ],
+    "3275": [
+      {
+        "from": 4,
         "to": "end",
         "what": "screen shake"
       }
@@ -168,6 +179,23 @@
       },
       {
         "frame": 0,
+        "sound": "Controller vibration",
+        "value": 2
+      }
+    ],
+    "3275": [
+      {
+        "frame": 4,
+        "sound": "Impact on the floor",
+        "value": 1
+      },
+      {
+        "frame": 4,
+        "sound": "Grunt",
+        "value": 1
+      },
+      {
+        "frame": 4,
         "sound": "Controller vibration",
         "value": 2
       }

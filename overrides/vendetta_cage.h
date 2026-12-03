@@ -198,6 +198,10 @@ namespace vendetta_cage
     // body reaches straight ahead and behind (the climb's room points, each with its room from cage.json: the largest
     // z + room and -z + room in the clip's own space); false when the clip or the model can't be read
     bool clipBodyReach(uint8_t *rdram, uint32_t fighter, uint32_t clipNumber, float upToFrame, float &ahead, float &behind);
+    // (vendetta_cage_climb.cpp) one of the cage's or the cell's clips posed on this fighter's own skeleton at a frame:
+    // the root from the anchor in the clip's own space (across: the wrestler's left, up, ahead), as the climb's rules
+    // measure a fall's and a landing's; false when the clip or the model can't be read
+    bool clipRoot(uint8_t *rdram, uint32_t fighter, uint32_t clipNumber, float frame, float &across, float &up, float &ahead);
     void setFighterState(uint8_t *rdram, uint32_t fighter, uint32_t state);
     // the way the fighter's body faces now in the world (from its hips), in the facing's degrees
     float bodyFacingNow(uint8_t *rdram, uint32_t fighter);

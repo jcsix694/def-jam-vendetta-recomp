@@ -2168,6 +2168,26 @@ bool vendetta_cage::clipReach(uint8_t *rdram, uint32_t fighter, uint32_t clipNum
     return true;
 }
 
+bool vendetta_cage::clipRoot(uint8_t *rdram, uint32_t fighter, uint32_t clipNumber, float frame, float &across, float &up,
+                             float &ahead)
+{
+    using namespace vendetta_cage_climb;
+    const int index = indexOf(fighter);
+    const std::vector<uint8_t> *bytes = vendetta_animations_cageClipBytes(clipNumber);
+    if (index < 0 || !bytes)
+        return false;
+    const uint32_t model = Ps2FastRead32(rdram, kRigs + kRigSize * static_cast<uint32_t>(index) + kRigModel);
+    Skeleton s;
+    std::string why;
+    std::vector<Channel> ch;
+    uint32_t last = 0;
+    if (!readSkeleton(rdram, model, s, why) || s.rest.size() <= kRootBone || !readClip(*bytes, s, last, ch))
+        return false;
+    const Matrix root = pose(s, ch, std::clamp(frame, 0.0f, static_cast<float>(last)))[kRootBone];
+    across = root[12] * s.scale, up = root[13] * s.scale, ahead = root[14] * s.scale;
+    return true;
+}
+
 bool vendetta_cage::clipBodyReach(uint8_t *rdram, uint32_t fighter, uint32_t clipNumber, float upToFrame, float &ahead,
                                   float &behind)
 {

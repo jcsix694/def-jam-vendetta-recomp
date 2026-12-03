@@ -20,8 +20,9 @@ namespace vendetta_cell
         float walls = 62.0f;     // "the cell's walls from the middle": its sides (the six-sided cell's front and back)
         float height = 58.6667f; // "the cell's height": from the floor to its top (20 feet, as the cage's 44 over the
                                  // mat is 15)
-        float sixCorner = 64.0f; // "six sides, the side corners from the middle": the six-sided cell's corners on the x
-                                 // axis, pulled in from a regular hexagon's (71.6 for walls at 62) to leave room outside
+        float sixCorner = 71.5914f; // "six sides, the side corners from the middle": the six-sided cell's corners on the x
+                                 // axis; 71.59 = an even hexagon, every side at the walls' 62 as the square's (the
+                                 // ring's 41 to the cell 21 on every side); smaller pulls them in (64 until 2026-12-03)
         float doorTaps = 60.0f;  // "the door's taps": the taps that break the door (the cage's top's two bars, 30 + 30),
                                  // times the cage's momentum factor (more with an empty meter, fewer with a full one)
         float doorMomentum = 20.0f; // "breaking the door, momentum": the breaker's momentum for it
@@ -55,11 +56,21 @@ namespace vendetta_cell
         float panelFallDamage = 25.0f; // "the roof's panels: a fall through, damage": of full health, in 100ths
         float panelFallLeaves = 5.0f;  // "the roof's panels: a fall through leaves at least": of full health, in 100ths
                                        // (the fall never finishes anyone by itself)
+        float panelMoveFall = 6.0f;    // "the roof's panels: a move through a hole, the falling pose this far below the
+                                       // roof": the one a move takes through a hole goes from the move's own animation
+                                       // into the falling pose (face up or face down, the way the move would leave it
+                                       // lying) once its hips are this far below the roof's height
         float balanceRunNear = 8.0f;     // "the balance: a run starts it this near an edge": anyone running on the roof
                                          // (an Irish whip's runner, or running by itself and not stopping in time) at
                                          // the roof's edge or a hole's rim this near it
         float balanceStaggerNear = 6.0f; // "the balance: a stagger starts it this near an edge": staggered by a strike
-        float balanceFeet = 2.5f;        // "the balance: the feet from the edge": where the balancing one stands
+        float balanceFeet = 2.5f;        // "the balance: the feet from the edge": where the balancing one stands, its
+                                         // back to the edge (326F: the heels at the edge)
+        float balanceFeetFacing = 5.5f;  // "the balance: facing the drop, the feet from the edge": where one balancing
+                                         // facing the drop stands (326C: both feet step up to the edge, the toes at it)
+        float balanceHoleCorner = 5.0f;  // "the balance: at a hole, kept from its corners": at a hole's rim the balance
+                                         // starts only this far along from a corner of the hole, so the whole body is
+                                         // along it (none at an end where the rim goes on: the next panel open too)
         float balanceHit = 14.0f;        // "the balance: knocked off, the hit before the fall (pictures)": hit while
                                          // balancing, held at the edge this long while the fall's clip plays the hit
         float balanceTurn = 30.0f;       // "the balance: the turn to the edge (degrees a picture)": one running at the edge
@@ -67,8 +78,15 @@ namespace vendetta_cell
         float balanceFallOut = 6.0f;     // "the balance: a fall off the roof's edge lands this far out": past the cell's
                                          // line on the floor outside
         float balanceFallUp = 0.5f;      // "the balance: knocked off, up at the start": the fall's first upward speed (a
-                                         // picture), so it goes up and out before it drops
+                                         // picture), so it goes up and out before it drops; below 0 it is already
+                                         // going down as it leaves the edge
         float balanceFallOutSpeed = 0.35f; // "the balance: knocked off, out a picture": how fast it goes out over the drop
+        float balanceFallGravity = 0.0f; // "the balance: knocked off, times gravity": the fall off the edge or into the hole
+                                         // after a hit while balancing (0 or none: the cage's "the fall into the ring,
+                                         // times gravity", as the roof's other falls)
+        float balanceFallEase = 0.0f;    // "the balance: knocked off, easing into the fall (pictures)": after the hit, the
+                                         // drop's movement (out, up, down) built up from none to all over this many
+                                         // pictures (0: all at once)
         // knocked off the roof's edge onto the floor outside: turned in the air, only as far as it needs, to land lying
         // where it fits between the cell and the outside wall (the strip is narrower than a body lying straight out)
         float lieToward = 10.0f;  // "the balance: lying, the body toward the drop": from its place to its head's end
