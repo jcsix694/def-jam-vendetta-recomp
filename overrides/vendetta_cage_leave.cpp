@@ -31,6 +31,8 @@
 //        (vendetta_cage_climb.cpp), first walking to a place beside the door.
 // The door's place comes from the cage's model (vendetta_cage_draw.cpp); a model without one: the same, through the
 // middle of the side the door would be on (nothing swings).
+// In Hell in a Cell (kRuleCell) only the first: three or four all against all is first man wins, the same way; tag and
+// handicap are the game's own (the first fall ends the match).
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
@@ -99,6 +101,7 @@ namespace vendetta_cage_leave
     uint32_t g_bit = 0;          // the fall being reported: 1 a pin, 2 a submission, 4 a knockout
 
     bool cageMatch(uint8_t *rdram) { return (Ps2FastRead16(rdram, kRuleWord) & vendetta_cage::kRuleCage) != 0u; }
+    bool cellMatch(uint8_t *rdram) { return (Ps2FastRead16(rdram, kRuleWord) & vendetta_cage::kRuleCell) != 0u; }
     uint32_t fighterAt(uint32_t i) { return kFighters + kFighterBytes * i; }
     int indexOf(uint32_t fighter)
     {
@@ -181,6 +184,16 @@ namespace vendetta_cage_leave
     {
         const uint32_t number = getRegU32(ctx, 4);
         const uint8_t kind = Ps2FastRead8(rdram, kMatchKind);
+        if (cellMatch(rdram) && !cageMatch(rdram) && number < 4u && (kind & 0xCu))
+        {
+            // Hell in a Cell, all against all: the first fall ends it, as in a cage
+            const uint32_t fighter = fighterAt(number);
+            Ps2FastWrite8(rdram, fighter + kOut, static_cast<uint8_t>(Ps2FastRead8(rdram, fighter + kOut) | kOutOfMatch));
+            std::cerr << "[cell] " << fallName(g_bit) << " on player " << number
+                      << ": all against all in a cell, the first fall ends the match" << std::endl;
+            answer(ctx, 1u);
+            return;
+        }
         if (!cageMatch(rdram) || number >= 4u || !(kind & 0x3Eu))
         {
             g_markOut(rdram, ctx, runtime);
@@ -217,21 +230,25 @@ namespace vendetta_cage_leave
     void result(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         const uint32_t decided = getRegU32(ctx, 6) & 1u;
-        if (cageMatch(rdram) && decided)
+        const bool cage = cageMatch(rdram);
+        if ((cage || cellMatch(rdram)) && decided)
         {
-            bool goingThrough = false;
-            for (const Leaver &l : g_leavers)
-                goingThrough = goingThrough || l.stage == Stage::Through;
-            if (!goingThrough) // shut for the ending, unless someone is in the doorway
-                vendetta_cage::doorTo(false, vendetta_cage::cageFile().leave.doorPictures);
-            for (uint32_t j = 0; j < 4u; ++j)
-                if (g_leavers[j].stage == Stage::Down || g_leavers[j].stage == Stage::Walking ||
-                    g_leavers[j].stage == Stage::AtDoor)
-                {
-                    const uint32_t f = fighterAt(j);
-                    Ps2FastWrite8(rdram, f + kOut, static_cast<uint8_t>(Ps2FastRead8(rdram, f + kOut) | kOutOfMatch));
-                    g_leavers[j].stage = Stage::None;
-                }
+            if (cage) // the cage's way out by the door (a cell match has nobody leaving)
+            {
+                bool goingThrough = false;
+                for (const Leaver &l : g_leavers)
+                    goingThrough = goingThrough || l.stage == Stage::Through;
+                if (!goingThrough) // shut for the ending, unless someone is in the doorway
+                    vendetta_cage::doorTo(false, vendetta_cage::cageFile().leave.doorPictures);
+                for (uint32_t j = 0; j < 4u; ++j)
+                    if (g_leavers[j].stage == Stage::Down || g_leavers[j].stage == Stage::Walking ||
+                        g_leavers[j].stage == Stage::AtDoor)
+                    {
+                        const uint32_t f = fighterAt(j);
+                        Ps2FastWrite8(rdram, f + kOut, static_cast<uint8_t>(Ps2FastRead8(rdram, f + kOut) | kOutOfMatch));
+                        g_leavers[j].stage = Stage::None;
+                    }
+            }
             const uint32_t winners = getRegU32(ctx, 4), losers = getRegU32(ctx, 5);
             if ((Ps2FastRead8(rdram, kMatchKind) & 0xCu) && winners && losers)
             {

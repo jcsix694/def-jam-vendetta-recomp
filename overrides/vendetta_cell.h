@@ -31,9 +31,17 @@ namespace vendetta_cell
         float cpuClimbMore = 0.01f;  // "computer: more chance a minute of the fight"
         float cpuClimbMost = 0.06f;  // "computer: a climb's chance a second, most"
         float cpuClimbHurt = 0.3f;   // "computer: a climb's chance a second, every opponent down and hurt"
+        // going out to climb by itself from inside the cell (the ring or the floor inside), every battle type: out of
+        // the ring, out by the door (broken if shut), to the wall nearest the door's outside and up; times 0.5 + skill
+        float cpuGoOut = 0.008f;     // "computer: going out to climb, a chance a second"
+        float cpuGoOutMore = 0.004f; // "computer: going out to climb, more chance a minute of the fight"
+        float cpuGoOutMost = 0.017f; // "computer: going out to climb, a chance a second, most"
+        float cpuGoOutHurt = 0.1f;   // "computer: going out to climb, a chance a second, every opponent down and hurt"
+        float cpuNear = 10.0f;       // "computer: a climb by itself: no opponent standing nearer than" (going out or from
+                                     // the strip; once going, only a hit or a grab stops it)
         float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
         float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
-        float cpuAlone = 10.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
+        float cpuAlone = 20.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
         float cpuDoor = 1.0f;        // "computer: seconds before going at its opponent shaking the door": half to one and
                                      // a half of it (the game's own thinker takes the shaker for one taunting and waits)
         float cpuDoorGo = 0.5f;      // "computer: a door shaker not close: the chance it goes to the door": once a shake,

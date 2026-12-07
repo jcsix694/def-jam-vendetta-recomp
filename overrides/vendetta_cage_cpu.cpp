@@ -104,7 +104,7 @@ namespace vendetta_cage_cpu
                        kBlazin = 0x5C3u;
     constexpr uint16_t kInRing = 4u;
     constexpr uint8_t kOutOfMatch = 0x10u, kInPlay = 2u, kTeamB = 4u, kComputer = 1u;
-    constexpr uint32_t kStanding = 2u, kCageState = 102u;
+    constexpr uint32_t kStanding = 2u, kCageState = 102u, kOutOfRing = 14u; // 14: getting out through the ropes
     constexpr uint32_t kUp = 1u, kRight = 2u, kDown = 4u, kLeft = 8u, kTriangle = 0x1000u, kCross = 0x4000u;
     constexpr uint32_t kOwnAction = 16u;
     constexpr uint32_t kPadOut = 0x107410u;  // FUN_00107410(fighter index): the brain's buttons to the pad words
@@ -563,6 +563,7 @@ namespace vendetta_cage_cpu
         float roofWait = 0.0f, roofWaitLimit = -1.0f;
         bool hadCompany = false;  // an opponent has been on the roof with it (or it followed one up)
         int climbTurn = 0, climbLeg = 0;
+        bool paused = false;      // its own climb paused by a hit or a grab (said once)
     };
     CellCpu g_cellCpu[4];
     enum CellClimb { kNoClimb = 0, kFollowUp = 1, kClimbAlone = 2, kClimbDown = 3, kClimbToo = 4 };
@@ -672,8 +673,9 @@ namespace vendetta_cage_cpu
         }
         return false;
     }
-    // the chance this second of climbing by itself, standing on the strip outside; 0 = not now
-    float cellClimbChance(uint8_t *rdram, uint32_t f, uint32_t brain, const CellCpu &c, const char *&why)
+    // the chance this second of climbing by itself, standing on the strip outside, or (out) going out from inside the
+    // cell to climb it; 0 = not now
+    float cellClimbChance(uint8_t *rdram, uint32_t f, uint32_t brain, const CellCpu &c, const char *&why, bool out = false)
     {
         const vendetta_cell::Numbers &n = vendetta_cell::numbers();
         bool anyOpponent = false, allDown = true;
@@ -692,7 +694,7 @@ namespace vendetta_cage_cpu
             if (!down || health / full > num().downHurt)
                 allDown = false;
             const float dx = readFloat(rdram, o + kHips) - x, dz = readFloat(rdram, o + kHips + 8u) - z;
-            if (!down && dx * dx + dz * dz < 20.0f * 20.0f)
+            if (!down && dx * dx + dz * dz < n.cpuNear * n.cpuNear)
                 return 0.0f; // someone standing near
         }
         if (!anyOpponent)
@@ -706,7 +708,8 @@ namespace vendetta_cage_cpu
         }
         const float skill = std::clamp(readFloat(rdram, brain + kSkill), 0.0f, 1.0f);
         why = allDown ? "every opponent down and hurt" : "a chance";
-        const float p = allDown ? n.cpuClimbHurt : std::min(n.cpuClimb + n.cpuClimbMore * c.fight / 3600.0f, n.cpuClimbMost);
+        const float p = out ? (allDown ? n.cpuGoOutHurt : std::min(n.cpuGoOut + n.cpuGoOutMore * c.fight / 3600.0f, n.cpuGoOutMost))
+                            : (allDown ? n.cpuClimbHurt : std::min(n.cpuClimb + n.cpuClimbMore * c.fight / 3600.0f, n.cpuClimbMost));
         return std::min(p * (0.5f + skill), 1.0f);
     }
 
@@ -891,8 +894,55 @@ namespace vendetta_cage_cpu
                 say(std::string("goes to climb the cell by itself (") + why + "), from " + place(c.gx, c.gz));
             }
         }
+        // by itself now and then from inside the cell (in the ring or on the floor inside), every battle type: out of the
+        // ring, out by the door (broken if shut), to the wall nearest the door's outside, and up (the user, 2026-12-07:
+        // "cpu in all matches to attempt to break the door and climb the cell, but not all the time")
+        if (!up && c.climb == kNoClimb && standing && vendetta_cell::fighterSide(rdram, f) == 0 && c.sinceClimbRoll >= 60.0f)
+        {
+            c.sinceClimbRoll = 0.0f;
+            const char *why = "";
+            const float p = cellClimbChance(rdram, f, brain, c, why, true);
+            if (p > 0.0f && roll(p) && vendetta_cell::climbPlace(fromX, fromZ, c.gx, c.gz, c.nx, c.nz))
+            {
+                c.climb = kClimbAlone, c.climbPictures = 0.0f, c.climbTurn = 0, c.climbLeg = 0;
+                if (c.on && Ps2FastRead32(rdram, brain + kAction) == kOwnAction)
+                    c.on = false; // this plan's walk takes our action over
+                say(std::string("goes out to climb the cell by itself (") + why + "), from " + place(c.gx, c.gz));
+            }
+        }
         if (c.climb != kFollowUp && c.climb != kClimbAlone && c.climb != kClimbToo)
             return false;
+        // a climb of its own: a hit or a grab only pauses it (the game's states; its time to the wall not counted), back on
+        // its feet it goes on (the user, 2026-12-07: with four fighters a hit ended every one before the wall)
+        if (c.climb == kClimbAlone && !standing && state != kOutOfRing)
+        {
+            if (!c.paused)
+                c.paused = true, say("hit or grabbed on its way to climb (state " + std::to_string(state) + "): goes on after");
+            return false;
+        }
+        c.paused = false;
+        // in the ring: out first, through the ropes toward the door's outside (the way to the wall): the stick toward it,
+        // at a rope triangle (state 2's FUN_0013c1b8: state 14), held so state 14 steps on down to the floor (0x123354)
+        if (c.climb == kClimbAlone && (Ps2FastRead16(rdram, f + kPlace) & kInRing))
+        {
+            c.climbPictures += step;
+            if (c.climbPictures > 900.0f)
+            {
+                c.climb = kNoClimb;
+                say("couldn't get out of the ring in time");
+                return false;
+            }
+            if (standing)
+            {
+                const bool atRope = Ps2FastRead32(rdram, f + 0x7A0u) != 0u; // the wall it touches (a rope)
+                c.pictures += step;
+                own(bitsToward(fromX - hx, fromZ - hz) | (atRope ? kTriangle : 0u),
+                    atRope && std::fmod(c.pictures, 8.0f) < step ? kTriangle : 0u);
+            }
+            else
+                own(state == kOutOfRing ? kTriangle : 0u, 0u); // getting out: triangle held, down to the floor
+            return true;
+        }
         if (!onFloor)
             return false; // knocked about: the game's states (the plan kept)
         float tx = 0.0f, tz = 0.0f;
@@ -908,14 +958,14 @@ namespace vendetta_cage_cpu
                     continue;
                 const uint32_t s = Ps2FastRead32(rdram, o + kState);
                 const float dx = readFloat(rdram, o + kHips) - hx, dz = readFloat(rdram, o + kHips + 8u) - hz;
-                if (vendetta_cage::climbing(rdram, o) ||
-                    (!(s == 21u || s == 22u || s == 23u || s == 29u) && dx * dx + dz * dz < 15.0f * 15.0f))
-                    stop = true;
+                (void)s, (void)dx, (void)dz;
+                if (vendetta_cage::climbing(rdram, o))
+                    stop = true; // someone else on the wall: following, shaking or climbing too take over
             }
         if (stop)
         {
             c.climb = kNoClimb;
-            say(c.climbPictures > 900.0f ? "couldn't reach the wall in time" : "stops going to climb: an opponent by it");
+            say(c.climbPictures > 900.0f ? "couldn't reach the wall in time" : "stops going to climb: an opponent on the wall");
             return false;
         }
         const float dgx = c.gx - hx, dgz = c.gz - hz;
