@@ -130,8 +130,15 @@ def run(cmd, env=None, cwd=None, parse=None, log_name=None):
 # the game is built and tested with. The Windows SDK is needed too (its resource compiler, rc, and headers). An older or
 # incomplete Build Tools 2022 is updated and given what is missing by Microsoft's installer; any other install (a full
 # Visual Studio, the 2019 tools) gets a Build Tools 2022 of its own beside it.
+# Where a new Build Tools 2022 goes (GitHub issue #9, a nearly full C: drive): the folder the player chose in the
+# settings program (--tools-folder), kept in build-tools-folder.txt in the install folder so an update that has to
+# install them again puts them there too; none = Microsoft's own place. Microsoft's installer puts some of them on the
+# system drive whatever folder is chosen (the Windows SDK, the installer itself): about TOOLS_ON_C_GB.
 MIN_MSVC = (19, 44)
 BUILD_TOOLS_2022 = 'Microsoft.VisualStudio.Product.BuildTools'
+TOOLS_FOLDER_FILE = 'build-tools-folder.txt'
+TOOLS_IN_FOLDER_GB = 3.5
+TOOLS_ON_C_GB = 2.0
 
 
 def vswhere():
@@ -159,6 +166,44 @@ def find_install():
             return got[0].strip() if got else ''
         return {'path': install, 'product': prop('productId'), 'version': prop('installationVersion'), 'vcvars': vcvars}
     return None
+
+
+def default_tools_folder():
+    """Where Microsoft's installer puts Build Tools 2022 when no folder is given."""
+    return os.path.join(os.environ.get('ProgramFiles(x86)', r'C:\Program Files (x86)'),
+                        'Microsoft Visual Studio', '2022', 'BuildTools')
+
+
+def instance_at(folder):
+    """A Visual Studio install registered at this folder, finished or not (a try that stopped half way): its
+    productId, or None."""
+    tool = vswhere()
+    if not tool:
+        return None
+    out = subprocess.run([tool, '-all', '-prerelease', '-products', '*', '-format', 'value', '-property',
+                          'installationPath'], capture_output=True, text=True).stdout
+    for install in out.strip().splitlines():
+        if os.path.normcase(os.path.abspath(install.strip())) == os.path.normcase(os.path.abspath(folder)):
+            return install.strip()
+    return None
+
+
+def free_gb(folder):
+    """Free space on the drive of this folder (or of the nearest folder above it that exists), in GB; None if unknown."""
+    probe = os.path.abspath(folder)
+    while not os.path.isdir(probe):
+        parent = os.path.dirname(probe)
+        if parent == probe:
+            return None
+        probe = parent
+    try:
+        return shutil.disk_usage(probe).free / 1e9
+    except OSError:
+        return None
+
+
+def system_drive():
+    return os.environ.get('SystemDrive', 'C:') + os.sep
 
 
 def find_vcvars():
@@ -246,8 +291,38 @@ def adds():
     return out
 
 
-def install_build_tools(why):
-    run_installer(['--passive', '--wait', '--norestart'] + adds(), why)
+def check_space(folder):
+    """Enough free space for a new Build Tools 2022 in this folder and the part that goes on the system drive."""
+    need = {}
+    for where, gb in ((folder, TOOLS_IN_FOLDER_GB), (system_drive(), TOOLS_ON_C_GB)):
+        drive = os.path.splitdrive(os.path.abspath(where))[0].upper() or where
+        need[drive] = need.get(drive, (where, 0.0))
+        need[drive] = (need[drive][0], need[drive][1] + gb)
+    for drive, (where, gb) in need.items():
+        free = free_gb(where)
+        if free is not None and free < gb:
+            raise SetupError(f"there isn't enough free space for Microsoft's build tools on {drive} "
+                             f"(about {gb:.1f} GB needed there, {free:.1f} GB free). Free some space, or choose "
+                             f"another folder for the build tools, and try again")
+
+
+def install_build_tools(why, folder=None):
+    """A new Build Tools 2022, in this folder (None: Microsoft's own place). A folder holding a try that stopped half
+    way is finished by the installer; any other folder must be empty (the installer refuses one that isn't)."""
+    if not folder:
+        check_space(default_tools_folder())
+        run_installer(['--passive', '--wait', '--norestart'] + adds(), why)
+        return
+    folder = os.path.abspath(folder)
+    check_space(folder)
+    say(f'[tools] installing them in {folder}')
+    if instance_at(folder):
+        run_installer(['modify', '--installPath', folder, '--passive', '--wait', '--norestart'] + adds(), why)
+        return
+    if os.path.isdir(folder) and os.listdir(folder):
+        raise SetupError(f'the folder chosen for the build tools is not empty ({folder}). Choose an empty folder, '
+                         'or a new one, and try again')
+    run_installer(['--installPath', folder, '--passive', '--wait', '--norestart'] + adds(), why)
 
 
 def update_build_tools(install, why):
@@ -257,17 +332,48 @@ def update_build_tools(install, why):
                   'adding what the build needs to them')
 
 
-def step_tools():
-    step(2, STEPS[1])
+def tools_plan():
+    """What step 2 will do: ('ok', None) the build tools are fine, ('update', problem) an existing Build Tools 2022 is
+    updated where it is, ('install', problem) a new one is installed (the only case where a folder can be chosen); and
+    the install found, its environment."""
     found = find_install()
     env = build_environment(found['vcvars']) if found else None
     problem = tools_problem(env)
-    if problem:
+    if not problem:
+        return 'ok', None, found, env
+    if found and found['product'] == BUILD_TOOLS_2022 and found['version'].startswith('17.') and env and has_tools(env):
+        return 'update', problem, found, env
+    return 'install', problem, found, env
+
+
+def saved_tools_folder(data):
+    try:
+        with open(os.path.join(data, TOOLS_FOLDER_FILE), encoding='utf-8') as f:
+            return f.read().strip() or None
+    except OSError:
+        return None
+
+
+def check_tools():
+    """--check-tools, for the settings program: one line, "[tools-check] ok", "update" or "install <Microsoft's own
+    folder for them>" (with "install" the player may choose another folder)."""
+    try:
+        plan, problem, _, _ = tools_plan()
+    except SetupError:
+        plan = 'install'
+    say(f'[tools-check] {plan}' + (f' {default_tools_folder()}' if plan == 'install' else ''))
+    return 0
+
+
+def step_tools(data, folder=None):
+    step(2, STEPS[1])
+    plan, problem, found, env = tools_plan()
+    if plan != 'ok':
         say(f'[tools] {problem}' + (f" ({found['path']}, {found['version']})" if found else ''))
-        if found and found['product'] == BUILD_TOOLS_2022 and found['version'].startswith('17.') and env and has_tools(env):
+        if plan == 'update':
             update_build_tools(found['path'], problem)
         else:
-            install_build_tools(problem)
+            install_build_tools(problem, folder or saved_tools_folder(data))
         progress(0.9)
         found = find_install()
         env = build_environment(found['vcvars']) if found else None
@@ -640,12 +746,22 @@ def main():
     parser.add_argument('--disc', help='your disc: .chd or .iso (USA, SLUS-20639)')
     parser.add_argument('--after-copy', action='store_true',
                         help="a release's files were copied in by hand: with no record of the last build, build afresh")
+    parser.add_argument('--tools-folder',
+                        help="where Microsoft's build tools go if they have to be installed (kept for later updates)")
+    parser.add_argument('--check-tools', action='store_true',
+                        help='only say whether the build tools are fine, need an update, or need installing')
     args = parser.parse_args()
+    if args.check_tools:
+        return check_tools()
     data = os.path.abspath(args.data)
+    if args.tools_folder:
+        os.makedirs(data, exist_ok=True)
+        with open(os.path.join(data, TOOLS_FOLDER_FILE), 'w', encoding='utf-8') as f:
+            f.write(os.path.abspath(args.tools_folder) + '\n')
     try:
         step_disc(data, args.disc)
         mark_changed_files(data, args.after_copy)
-        env = step_tools()
+        env = step_tools(data, args.tools_folder)
         fix_future_dates(SRC)
         arch = processor_arch()
         recompiler = step_recompiler(env, data, arch)

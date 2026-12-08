@@ -31,6 +31,8 @@ public partial class MainViewModel : ObservableObject
         Setup = new SetupViewModel(folder, FinishSetup);
         Updates = new UpdateViewModel(folder, () => Settings.CheckUpdates, () => Exit());
         InSetup = folder.NeedsSetup;
+        if (InSetup && !readOnly)
+            _ = Setup.CheckToolsAsync(); // the build tools' folder is asked for only when they have to be installed
         Projects = new ProjectsViewModel(folder, readOnly, () => GameRunning, text => Message = text);
         Projects.PickedChanged += () =>
         {
@@ -261,6 +263,8 @@ public partial class MainViewModel : ObservableObject
         switch (page)
         {
             case "setup1": InSetup = true; return;
+            case "setup1-tools": InSetup = true; Setup.ShowToolsSample(false); return;
+            case "setup1-toolsd": InSetup = true; Setup.ShowToolsSample(true); return;
             case "setup2": InSetup = true; Setup.ShowSample(0.62, false); return;
             case "setupdone": InSetup = true; Setup.ShowSample(1, true); return;
             case "update-notice": PageIndex = 0; Updates.ShowSample("notice"); return;

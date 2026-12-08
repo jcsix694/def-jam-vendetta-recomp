@@ -153,7 +153,7 @@ public partial class SetupViewModel : ObservableObject
     public bool ShowDiscOk => DiscOk && !Checking;
     public bool ShowDiscBad => DiscProblem.Length > 0 && !Checking;
     // a disc read in an earlier attempt (game\ is there) needs no new one
-    public bool CanBuild => !Checking && !FolderTooLong && (DiscOk || (DiscPath == null && _folder.HasGame));
+    public bool CanBuild => !Checking && !FolderTooLong && !ToolsShortOfSpace && (DiscOk || (DiscPath == null && _folder.HasGame));
 
     // The build's deepest files lie ~140 characters below this folder, and the compiler can't write past Windows'
     // 260-character path limit ("cannot open program database"): a folder deep inside others has to move first.
@@ -179,6 +179,87 @@ public partial class SetupViewModel : ObservableObject
             return $"Needs about 8 GB of free space{freeText}. Want it somewhere else? Close this, move the folder, open it again.";
         }
     }
+
+    // --- where Microsoft's build tools go, when the setup has to install them (none on this PC fit) ---
+    /// <summary>The folder name put under a folder the player picks that already holds things (the installer wants an
+    /// empty one).</summary>
+    public const string ToolsSubfolder = "Microsoft Build Tools";
+    public const double ToolsInFolderGb = 3.5;   // as tools\setup_game.py: TOOLS_IN_FOLDER_GB, TOOLS_ON_C_GB
+    public const double ToolsOnCGb = 2.0;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolsFolder), nameof(ToolsSpaceText), nameof(ToolsShortOfSpace), nameof(CanBuild))]
+    private bool _toolsNeedInstall;
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolsFolder), nameof(ToolsSpaceText), nameof(ToolsShortOfSpace), nameof(CanBuild))]
+    private string _toolsDefault = @"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools";
+
+    [ObservableProperty]
+    [NotifyPropertyChangedFor(nameof(ToolsFolder), nameof(ToolsChosenByPlayer), nameof(ToolsSpaceText), nameof(ToolsShortOfSpace), nameof(CanBuild))]
+    private string? _toolsChosen;
+
+    public string ToolsFolder => ToolsChosen ?? ToolsDefault;
+    public bool ToolsChosenByPlayer => ToolsChosen != null;
+
+    /// <summary>What the build tools' drive needs (with the system drive's part when it is the same drive).</summary>
+    private double ToolsNeedHereGb =>
+        ToolsInFolderGb + (SameDrive(ToolsFolder, Environment.GetFolderPath(Environment.SpecialFolder.Windows)) ? ToolsOnCGb : 0);
+
+    public string ToolsSpaceText
+    {
+        get
+        {
+            var free = GameFolder.FreeSpaceGbAt(ToolsFolder);
+            var need = ToolsNeedHereGb.ToString("0.#", CultureInfo.InvariantCulture);
+            return $"About {need} GB needed" + (free >= 0 ? $" · {free.ToString("0", CultureInfo.InvariantCulture)} GB free" : "");
+        }
+    }
+
+    public bool ToolsShortOfSpace
+    {
+        get
+        {
+            var free = GameFolder.FreeSpaceGbAt(ToolsFolder);
+            return ToolsNeedInstall && free >= 0 && free < ToolsNeedHereGb;
+        }
+    }
+
+    public string ToolsOnCLine =>
+        $"Microsoft's free C++ build tools aren't on this PC yet, so the setup installs them. About " +
+        $"{ToolsOnCGb.ToString("0", CultureInfo.InvariantCulture)} GB of them always goes on C:.";
+
+    private static bool SameDrive(string a, string b)
+    {
+        try { return string.Equals(Path.GetPathRoot(Path.GetFullPath(a)), Path.GetPathRoot(Path.GetFullPath(b)), StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
+    }
+
+    /// <summary>When the page opens: does the setup have to install the build tools?</summary>
+    public async Task CheckToolsAsync()
+    {
+        var found = await _folder.CheckToolsAsync();
+        if (found is { Plan: "install" } plan)
+        {
+            if (!string.IsNullOrEmpty(plan.DefaultFolder))
+                ToolsDefault = plan.DefaultFolder;
+            ToolsNeedInstall = true;
+        }
+    }
+
+    /// <summary>A folder the player picked: used as it is when it is empty, else the tools go in a folder of their own
+    /// inside it.</summary>
+    public void SetToolsFolder(string picked)
+    {
+        var full = Path.GetFullPath(picked);
+        bool empty;
+        try { empty = !Directory.EnumerateFileSystemEntries(full).Any(); }
+        catch { empty = false; }
+        ToolsChosen = empty ? full : Path.Combine(full, ToolsSubfolder);
+    }
+
+    [RelayCommand]
+    private void UseDefaultToolsFolder() => ToolsChosen = null;
 
     partial void OnCheckingChanged(bool value)
     {
@@ -253,7 +334,7 @@ public partial class SetupViewModel : ObservableObject
         _clock.Restart();
         try
         {
-            _process = Process.Start(_folder.SetupStart(DiscOk ? DiscPath : null));
+            _process = Process.Start(_folder.SetupStart(DiscOk ? DiscPath : null, ToolsNeedInstall ? ToolsChosen : null));
         }
         catch (Exception ex)
         {
@@ -421,6 +502,14 @@ public partial class SetupViewModel : ObservableObject
         Done = done;
         TimeLine = done ? "Done in 17 minutes" : "About 7 minutes left";
         LastLine = done ? "" : "[512/799] Building CXX object ps2xRuntime/…";
+    }
+
+    /// <summary>For pictures (--shot setup1-tools / setup1-toolsd): the build tools to be installed, in Microsoft's
+    /// place or a folder the player chose.</summary>
+    public void ShowToolsSample(bool chosen)
+    {
+        ToolsNeedInstall = true;
+        ToolsChosen = chosen ? Path.Combine(@"D:\Games", ToolsSubfolder) : null;
     }
 
     /// <summary>For pictures (--shot setupfailed): a build that ran out of memory.</summary>

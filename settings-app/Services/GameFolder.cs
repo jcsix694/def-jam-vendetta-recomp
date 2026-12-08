@@ -84,9 +84,51 @@ public sealed class GameFolder
         }
     }
 
-    /// <summary>The setup (tools\setup_game.py): its output comes line by line on standard output.</summary>
-    public ProcessStartInfo SetupStart(string? disc) =>
-        disc == null ? PythonStart(SetupScript, "--data", Data) : PythonStart(SetupScript, "--data", Data, "--disc", disc);
+    /// <summary>The setup (tools\setup_game.py): its output comes line by line on standard output.
+    /// <paramref name="toolsFolder"/>: where Microsoft's build tools go if they have to be installed (the setup keeps it
+    /// for later updates); null = Microsoft's own place, or the folder chosen before.</summary>
+    public ProcessStartInfo SetupStart(string? disc, string? toolsFolder = null)
+    {
+        var args = new List<string> { "--data", Data };
+        if (disc != null)
+            args.AddRange(new[] { "--disc", disc });
+        if (toolsFolder != null)
+            args.AddRange(new[] { "--tools-folder", toolsFolder });
+        return PythonStart(SetupScript, args.ToArray());
+    }
+
+    /// <summary>What the setup will do about Microsoft's build tools: "ok", "update" (they are here, brought up to
+    /// date where they are) or "install" (none fit: new ones are installed, and a folder can be chosen for them), with
+    /// Microsoft's own folder for them; null when it couldn't be told.</summary>
+    public async Task<(string Plan, string? DefaultFolder)?> CheckToolsAsync()
+    {
+        try
+        {
+            using var process = Process.Start(PythonStart(SetupScript, "--data", Data, "--check-tools"))!;
+            var output = await process.StandardOutput.ReadToEndAsync();
+            await process.StandardError.ReadToEndAsync();
+            await process.WaitForExitAsync();
+            foreach (var line in output.Split('\n'))
+            {
+                var text = line.Trim();
+                if (!text.StartsWith("[tools-check] "))
+                    continue;
+                var parts = text["[tools-check] ".Length..].Split(' ', 2);
+                return (parts[0], parts.Length > 1 ? parts[1] : null);
+            }
+        }
+        catch
+        {
+        }
+        return null;
+    }
+
+    /// <summary>Free space on the drive of this folder (or the nearest one above it that exists), in GB; -1 unknown.</summary>
+    public static double FreeSpaceGbAt(string folder)
+    {
+        try { return new DriveInfo(Path.GetPathRoot(Path.GetFullPath(folder))!).AvailableFreeSpace / 1e9; }
+        catch { return -1; }
+    }
 
     /// <summary>The setup again after a release's files were copied in by hand (--after-copy: with no record of what the
     /// game was last built from, it is all built afresh).</summary>
