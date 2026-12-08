@@ -39,6 +39,7 @@ void installVendettaCell(PS2Runtime &runtime);       // vendetta_cell.cpp: Hell 
 void installVendettaWallKeep(PS2Runtime &runtime);   // vendetta_wallkeep.cpp: bodies a move carries kept off the cell, the cage and an arena's walls
 void installVendettaCageClimb(PS2Runtime &runtime);  // vendetta_cage_climb.cpp: climbing the cage (state 102, triangle at the ropes)
 void installVendettaCageSounds(PS2Runtime &runtime); // vendetta_cage_sounds.cpp: the cage's own recordings on its clips' frames
+void installVendettaSceneSizes(PS2Runtime &runtime); // vendetta_scene_sizes.cpp: the size classes in the scenes (the floor, the camera)
 void installVendettaMatchSpeed(PS2Runtime &runtime); // vendetta_matchspeed.cpp: the fight's speed (VENDETTA_MATCH_SPEED)
 void installVendettaRing(PS2Runtime &runtime);       // vendetta_ring.cpp: a mod arena's ring read from its arena.json (with config/patches.toml)
 void installVendettaWalls(PS2Runtime &runtime);      // vendetta_walls.cpp: a mod arena's walls read from its arena.json (with config/patches.toml)
@@ -602,6 +603,7 @@ namespace
         installVendettaWallKeep(runtime);
         installVendettaCageClimb(runtime);
         installVendettaCageSounds(runtime);
+        installVendettaSceneSizes(runtime);
         installVendettaMatchSpeed(runtime);
         installVendettaRing(runtime);
         installVendettaWalls(runtime);

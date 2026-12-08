@@ -141,6 +141,17 @@ instructions = [
   { address = "0x001323b0", value = "0x3c020253" }, # lui $v0, 0x23 -> 0x253 (FUN_00132158)
   { address = "0x00135064", value = "0x3c030253" }, # lui $v1, 0x23 -> 0x253 (FUN_00135060)
   { address = "0x0013e850", value = "0x3c100253" }, # lui $s0, 0x23 -> 0x253 (FUN_0013e838)
+  # Every fighter at their own size class in every match. FUN_001264b0 (run once a match at DEMO:finish) counts
+  # the fighters at 0.95, 1.0 and 1.05 and, unless a 1.0 fighter is in the match, draws some at 1.0 instead (all one
+  # class: all 1.0; only 0.95 and 1.05: the 1.05 ones at 1.0). After the count it now always goes to its own
+  # "[default]" path at 0x126770, each fighter at its class (the same path a match with a 1.0 fighter takes).
+  { address = "0x001265bc", value = "0x1000006c" }, # beqz $a2 -> b 0x126770
+  { address = "0x001265c0", value = "0x3c020023" }, # nop -> lui $v0, 0x23 (the delay slot: 0x126774 reads $v0 for 0x22FE38)
+  # And in the scenes (the intros, FUN_00125568): the game sets 1.0 there unless 0x22FDE6 bit 2 is on (the girl fights'
+  # after-fight scenes), so a fighter changed size when the fight started. The branch to 1.0 is gone: always the class.
+  # overrides/vendetta_scene_sizes.cpp keeps the scaled fighter's feet on the mat and, with one fighter in the scene,
+  # moves the scene camera's eye by the same scale so the shot frames the fighter as at 1.0.
+  { address = "0x001255d0", value = "0x00000000" }, # beqz $v0 (0x22FDE6 & 4) -> nop: the class from 0x02744910 + 4 x record
   # the size classes: 0x234910 -> 0x02744910 (lui 0x23 -> 0x274)
   { address = "0x001255d4", value = "0x3c020274" }, # lui $v0, 0x23 (Delay Slot) -> 0x274 (FUN_00125568)
   { address = "0x001264b8", value = "0x3c030274" }, # lui $v1, 0x23 -> 0x274 (FUN_001264b0)
