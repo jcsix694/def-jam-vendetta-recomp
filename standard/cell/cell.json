@@ -17,6 +17,7 @@
     "computer: seconds before following its opponent up": 1,
     "computer: seconds on the roof before climbing down after its opponent": 1.5,
     "computer: seconds alone on the roof before climbing down": 20,
+    "computer: climbed over the cell, the chance it stays on the roof": 0.25,
     "computer: seconds before going at its opponent shaking the door": 1,
     "computer: a door shaker not close: the chance it goes to the door": 0.5,
     "computer: a climber: the chance it climbs too, in place of shaking": 0.5,
@@ -53,12 +54,38 @@
     "onto the top of the cell": 1,
     "a fall's way back, times": 0.2
   },
+  "roof sounds": {
+    "on top of a step": [
+      "CAGE TAP"
+    ],
+    "on top of a stomp": [
+      "CAGE TAP"
+    ],
+    "in place of a slam": [
+      "CAGE THROW 1",
+      "CAGE TAP"
+    ],
+    "when a panel breaks": [
+      "CAGE BANG"
+    ]
+  },
+  "wall sounds": {
+    "in place of a hit into the wall": [
+      "CAGE THROW 1",
+      "CAGE TAP"
+    ]
+  },
   "rope bends": {
     "3275": [
       {
         "from": 4,
         "to": "end",
         "what": "screen shake"
+      },
+      {
+        "from": 5,
+        "to": 9,
+        "what": "ring shakes"
       }
     ]
   },
@@ -110,6 +137,88 @@
         "value": 400
       }
     ],
+    "3267": [
+      {
+        "frame": 5,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 20,
+        "sound": "CAGE TAP LONG"
+      },
+      {
+        "frame": 35,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 45,
+        "sound": "CAGE TAP LONG"
+      }
+    ],
+    "3269": [
+      {
+        "frame": 13,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 23,
+        "sound": "CAGE TAP LONG"
+      },
+      {
+        "frame": 38,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 53,
+        "sound": "CAGE TAP LONG"
+      }
+    ],
+    "326A": [
+      {
+        "frame": 20,
+        "sound": "CAGE TAP"
+      }
+    ],
+    "326B": [
+      {
+        "frame": 20,
+        "sound": "CAGE TAP"
+      }
+    ],
+    "326C": [
+      {
+        "frame": 21,
+        "sound": "CAGE TAP MED"
+      },
+      {
+        "frame": 98,
+        "sound": "CAGE TAP LONG"
+      }
+    ],
+    "326F": [
+      {
+        "frame": 11,
+        "sound": "CAGE TAP MED"
+      },
+      {
+        "frame": 91,
+        "sound": "CAGE TAP LONG"
+      }
+    ],
+    "3272": [
+      {
+        "frame": 0,
+        "sound": "Grunt",
+        "value": 1
+      }
+    ],
+    "3273": [
+      {
+        "frame": 0,
+        "sound": "Grunt",
+        "value": 1
+      }
+    ],
     "3275": [
       {
         "frame": 4,
@@ -131,30 +240,8 @@
   "speeds": {
     "3205": 120
   },
-  "loops": [],
   "borrowed with the cell's values": [
     "3203",
     "3205"
-  ],
-  "roof sounds": {
-    "on top of a step": [
-      "CAGE TAP"
-    ],
-    "on top of a stomp": [
-      "CAGE TAP"
-    ],
-    "in place of a slam": [
-      "CAGE THROW 1",
-      "CAGE TAP"
-    ],
-    "when a panel breaks": [
-      "CAGE BANG"
-    ]
-  },
-  "wall sounds": {
-    "in place of a hit into the wall": [
-      "CAGE THROW 1",
-      "CAGE TAP"
-    ]
-  }
+  ]
 }

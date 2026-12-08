@@ -42,6 +42,9 @@ namespace vendetta_cell
         float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
         float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
         float cpuAlone = 20.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
+        float cpuOverStay = 0.25f;   // "computer: climbed over the cell, the chance it stays on the roof": a computer that
+                                     // climbed the cell to get by a cut in the strip (six sides: to the other half) stays
+                                     // on the roof the alone wait by this chance, else it climbs straight down the far side
         float cpuDoor = 1.0f;        // "computer: seconds before going at its opponent shaking the door": half to one and
                                      // a half of it (the game's own thinker takes the shaker for one taunting and waits)
         float cpuDoorGo = 0.5f;      // "computer: a door shaker not close: the chance it goes to the door": once a shake,
@@ -227,6 +230,10 @@ namespace vendetta_cell
     bool roofEdgePlace(float x, float z, float &gx, float &gz, float &nx, float &nz);
     // The door's middle on the strip outside, in front of it (false: no door)
     bool doorOutside(float &x, float &z);
+    // Two places round the cell (on the strip outside, or on the roof above it) joined by a walk on the strip: false when
+    // the strip is cut between them both ways round (six sides: its two side corners too near the outside walls for a
+    // body, so the door's half and the back half)
+    bool stripJoined(float ax, float az, float bx, float bz);
     // The cell in the way of a walk from one fighter to the other: on two sides, its wall between them (not the broken
     // doorway); both outside, a straight walk would catch it (its corner, with the body's width)
     bool wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b);
@@ -235,7 +242,9 @@ namespace vendetta_cell
     // outside, by the door to the other side); break the door (the stick and cross toward (toX, toZ)); or wait (no way:
     // the door shut from outside, no door). `turn` and `leg` are the caller's, kept between pictures (0 at the start):
     // which way round it is going, and which part of the way
-    enum class CpuWay { Walk, BreakDoor, Wait };
+    // Over: no walk reaches it (the strip outside cut, on six sides at its two side corners: the goal, or the door, on
+    // the other half): over the cell's roof is the way
+    enum class CpuWay { Walk, BreakDoor, Wait, Over };
     CpuWay cpuWay(uint8_t *rdram, uint32_t fighter, float goalX, float goalZ, int goalSide, int &turn, int &leg, float &toX,
                   float &toZ);
     // The match's start, after the cage's (vendetta_cage_climb.cpp sets state 102's routine for a cage match): in a cell

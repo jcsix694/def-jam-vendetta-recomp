@@ -2420,6 +2420,7 @@ namespace vendetta_cell_walls
                                {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
                                 0.0f, 60.0f},
                                {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f},
+                               {"computer: climbed over the cell, the chance it stays on the roof", &g_numbers.cpuOverStay, 0.0f, 1.0f},
                                {"computer: a door shaker not close: the chance it goes to the door", &g_numbers.cpuDoorGo, 0.0f, 1.0f},
                                {"computer: a climber: the chance it climbs too, in place of shaking", &g_numbers.cpuClimbToo, 0.0f, 1.0f},
                                {"computer: runs on the roof: the opponent in from the edge", &g_numbers.cpuRunIn, 0.0f, 100.0f},
@@ -3051,26 +3052,99 @@ namespace vendetta_cell_walls
         return 0.0f;
     }
 
+    // Where the strip outside is cut: the places round the outline (roundAt's measure: a corner i at i, a side's middle
+    // at i + 0.5) where the cell comes so near the outside walls that no body gets by (the body's box off the cell and
+    // off the wall). On six sides the two side corners (5.4 to the barricade at 77): the strip is two halves, the door's
+    // and the back's; on the square none.
+    constexpr float kPass = 9.0f;
+    std::vector<float> stripCuts()
+    {
+        std::vector<float> cuts;
+        const size_t n = g_outline.size();
+        if (n < 3)
+            return cuts;
+        auto normal = [&](size_t i, float &nx, float &nz) {
+            const auto &a = g_outline[i], &b = g_outline[(i + 1) % n];
+            const float dx = b.first - a.first, dz = b.second - a.second, len = std::max(std::sqrt(dx * dx + dz * dz), 1e-6f);
+            nx = dz / len, nz = -dx / len;
+        };
+        for (size_t i = 0; i < n; ++i)
+        {
+            float ax, az, bx, bz;
+            normal((i + n - 1) % n, ax, az);
+            normal(i, bx, bz);
+            float cx = ax + bx, cz = az + bz;
+            const float len = std::max(std::sqrt(cx * cx + cz * cz), 1e-6f);
+            cx /= len, cz /= len;
+            if (vendetta_walls::pastOutside(g_outline[i].first + cx * kPass, g_outline[i].second + cz * kPass))
+                cuts.push_back(static_cast<float>(i));
+            const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+            if (vendetta_walls::pastOutside(0.5f * (p.first + q.first) + bx * kPass, 0.5f * (p.second + q.second) + bz * kPass))
+                cuts.push_back(static_cast<float>(i) + 0.5f);
+        }
+        return cuts;
+    }
+
+    // a cut on the way round from s going d further (d > 0 round the outline's order, < 0 back)
+    bool cutBetween(const std::vector<float> &cuts, float s, float d, float nf)
+    {
+        for (float c : cuts)
+        {
+            const float ahead = d > 0.0f ? std::fmod(c - s + nf, nf) : std::fmod(s - c + nf, nf);
+            if (ahead > 0.0f && ahead < std::fabs(d))
+                return true;
+        }
+        return false;
+    }
+
+    // two places on the strip outside joined by a walk on it (no cut between them both ways round)
+    bool stripJoinedAt(float ax, float az, float bx, float bz)
+    {
+        const std::vector<float> cuts = stripCuts();
+        if (cuts.size() < 2u)
+            return true; // none, or one: round the other way
+        const float nf = static_cast<float>(g_outline.size()), s = roundAt(ax, az), sg = roundAt(bx, bz);
+        const float up = std::fmod(sg - s + nf, nf);
+        return !cutBetween(cuts, s, up, nf) || !cutBetween(cuts, s, -(nf - up), nf);
+    }
+
     // the next place on one side of the cell (0 inside, 1 outside) from (x, z) toward (gx, gz) on that side: straight
     // when nothing is in the way, else the next corner of the way in the turn kept (+1 round the outline's order, -1
-    // back; 0, or the other way much shorter: the shorter)
-    void wayOnSide(int side, float x, float z, float gx, float gz, int &turn, float &wx, float &wz)
+    // back; 0, or the other way much shorter: the shorter). Outside, never through a cut in the strip (stripCuts):
+    // false when the goal is past cuts both ways round (no walk reaches it)
+    bool wayOnSide(int side, float x, float z, float gx, float gz, int &turn, float &wx, float &wz)
     {
-        const bool clear = side ? !nearCell(x, z, gx, gz) : !lineHits(x, z, gx, gz, ringBox());
+        const int n = static_cast<int>(g_outline.size());
+        const float s = roundAt(x, z), sg = roundAt(gx, gz), nf = static_cast<float>(n);
+        const float up = std::fmod(sg - s + nf, nf), down = nf - up;
+        bool cutUp = false, cutDown = false;
+        if (side)
+        {
+            const std::vector<float> cuts = stripCuts();
+            cutUp = cutBetween(cuts, s, up, nf), cutDown = cutBetween(cuts, s, -down, nf);
+            if (cutUp && cutDown)
+            {
+                wx = x, wz = z;
+                return false;
+            }
+        }
+        // (a cut the short way round: never straight, by the body's width past a corner it would catch the wall there)
+        const bool clear = side ? !(up <= down ? cutUp : cutDown) && !nearCell(x, z, gx, gz) : !lineHits(x, z, gx, gz, ringBox());
         if (clear)
         {
             wx = gx, wz = gz;
-            return;
+            return true;
         }
         auto way = movedOutline(side ? kWayOutside : -kWayInside);
         if (side)
             for (auto &c : way)
                 c.first = std::clamp(c.first, -kWayMost, kWayMost), c.second = std::clamp(c.second, -kWayMost, kWayMost);
-        const int n = static_cast<int>(way.size());
-        const float s = roundAt(x, z), sg = roundAt(gx, gz), nf = static_cast<float>(n);
-        const float up = std::fmod(sg - s + nf, nf), down = nf - up;
         if (turn == 0 || (turn > 0 ? down < 0.6f * up : up < 0.6f * down))
             turn = up <= down ? 1 : -1;
+        if (cutUp)
+            turn = -1;
+        else if (cutDown)
+            turn = 1;
         int k = (turn > 0 ? static_cast<int>(std::ceil(s)) : static_cast<int>(std::floor(s))) % n;
         const float dx = way[k].first - x, dz = way[k].second - z;
         if (dx * dx + dz * dz < kReached * kReached)
@@ -3079,7 +3153,13 @@ namespace vendetta_cell_walls
         else if (side ? nearCell(x, z, way[k].first, way[k].second) : lineHits(x, z, way[k].first, way[k].second, ringBox()))
             k = (k - turn + n) % n;
         wx = way[k].first, wz = way[k].second;
+        return true;
     }
+}
+
+bool vendetta_cell::stripJoined(float ax, float az, float bx, float bz)
+{
+    return vendetta_cell_walls::g_outline.size() < 3 || vendetta_cell_walls::stripJoinedAt(ax, az, bx, bz);
 }
 
 bool vendetta_cell::wayBlocked(uint8_t *rdram, uint32_t a, uint32_t b)
@@ -3119,8 +3199,7 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     if (mine == goalSide)
     {
         setLeg(1 + mine);
-        wayOnSide(mine, x, z, goalX, goalZ, turn, toX, toZ);
-        return CpuWay::Walk;
+        return wayOnSide(mine, x, z, goalX, goalZ, turn, toX, toZ) ? CpuWay::Walk : CpuWay::Over;
     }
     if (g_door < 0)
         return CpuWay::Wait;
@@ -3150,8 +3229,7 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     if (!atDoor)
     {
         setLeg(3 + mine);
-        wayOnSide(mine, x, z, hereX, hereZ, turn, toX, toZ);
-        return CpuWay::Walk;
+        return wayOnSide(mine, x, z, hereX, hereZ, turn, toX, toZ) ? CpuWay::Walk : CpuWay::Over;
     }
     setLeg(5);
     if (g_doorBroken)
@@ -3241,6 +3319,8 @@ bool vendetta_cell::climbPlace(float x, float z, float &gx, float &gz, float &nx
             const float px = pc.nx * (dist + kOut) + tx * a, pz = pc.nz * (dist + kOut) + tz * a;
             if (float top = 0.0f; overDoor(px - pc.nx * kOut, pz - pc.nz * kOut, top))
                 continue;
+            if (!stripJoined(x, z, px, pz))
+                break; // past a cut in the strip from (x, z): no walk there (six sides: the other half)
             const float d = (px - x) * (px - x) + (pz - z) * (pz - z);
             if (d < best)
                 best = d, gx = px, gz = pz, nx = pc.nx, nz = pc.nz;
