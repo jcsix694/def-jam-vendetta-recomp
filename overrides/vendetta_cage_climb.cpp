@@ -2037,6 +2037,15 @@ namespace vendetta_cage_climb
 
     bool tryRoofClimbDown(uint8_t *rdram, R5900Context *ctx, uint32_t fighter, int index)
     {
+        // at a hole's rim with the stick toward the hole: down through it into the ring (the cell's own state)
+        if ((Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) &&
+            (!(Ps2FastRead8(rdram, fighter + kSide) & kComputer) || vendetta_cage::cellCpuMayClimb(rdram, fighter)) &&
+            vendetta_cell::holeClimbDown(rdram, fighter))
+        {
+            SET_GPR_U64(ctx, 2, 1u);
+            ctx->pc = getRegU32(ctx, 31);
+            return true;
+        }
         if (!(Ps2FastRead32(rdram, fighter + kPressed) & kTriangle) || vendetta_animations_cageClip(kCrouchDown) == 0u ||
             ((Ps2FastRead8(rdram, fighter + kSide) & kComputer) && !vendetta_cage::cellCpuMayClimb(rdram, fighter)))
             return false;

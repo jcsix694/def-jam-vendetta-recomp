@@ -41,6 +41,10 @@ namespace vendetta_cell
                                      // the strip; once going, only a hit or a grab stops it)
         float cpuFollow = 1.0f;      // "computer: seconds before following its opponent up": half to one and a half of it
         float cpuAfter = 1.5f;       // "computer: seconds on the roof before climbing down after its opponent"
+        float cpuDownWait = 30.0f;   // "computer: seconds after climbing down before climbing by itself again": down off
+                                     // the roof (the edge or a hole) it fights this long before its own climbs' chances
+                                     // (the user, 2026-12-09: down through the hole after its opponent, "they then went
+                                     // straught back out and climbed up the cage")
         float cpuAlone = 20.0f;      // "computer: seconds alone on the roof before climbing down": half to one and a half
         float cpuOverStay = 0.25f;   // "computer: climbed over the cell, the chance it stays on the roof": a computer that
                                      // climbed the cell to get by a cut in the strip (six sides: to the other half) stays
@@ -65,7 +69,16 @@ namespace vendetta_cell
                                      // body slammed (its lowest body point, the pelvis at standing height or above) during
                                      // the move, at least this for the slam to count (a lift, not a hit and a fall)
         float panelFallDamage = 25.0f; // "the roof's panels: a fall through, damage": of full health, in 100ths
-        float panelFallLeaves = 5.0f;  // "the roof's panels: a fall through leaves at least": of full health, in 100ths
+        float edgeFallDamage = 25.0f;  // "the roof's edge: a fall off it, damage": of full health, in 100ths (thrown off
+                                       // by a move or knocked off balancing; leaves at least the panels' line below)
+        float panelFallLeaves = 5.0f;
+        // the climb down through a hole into the ring (the cell's 3279 and its dangle, the cage's drop and landing)
+        float holeReach = 8.0f;   // "the climb down through a hole: the hips this near its rim": triangle starts it
+        float holeHands = 4.5f;   // "the climb down through a hole: the hands ahead of the anchor": the climb down's
+                                  // clip (3279) has its hands at its end (on the rim) this far ahead of its anchor
+        float holeDangle = 1.0f;  // "the climb down through a hole: dangling, seconds": the dangle at least this long
+        float holeClear = 8.0f;   // "the climb down through a hole: kept from a stretch's ends": the hang this far along
+                                  // from a rim stretch's ends (a panel's corner, the beam between two open panels)  // "the roof's panels: a fall through leaves at least": of full health, in 100ths
                                        // (the fall never finishes anyone by itself)
         float panelMoveFall = 6.0f;    // "the roof's panels: a move through a hole, the falling pose this far below the
                                        // roof": the one a move takes through a hole goes from the move's own animation
@@ -223,6 +236,12 @@ namespace vendetta_cell
     // A fighter on the roof with its hips within `reach` in from the roof's edge and the stick out through it: that
     // edge's outward normal and the hips' place (the climb down starts there)
     bool roofEdge(uint8_t *rdram, uint32_t fighter, float reach, float &nx, float &nz, float &x, float &z, CageSide &side);
+    // Triangle on the roof at a hole's rim with the stick toward the hole: the climb down through it (crouch, over the
+    // rim into a hang, a dangle, the drop into the ring, the landing; state 102). True: started
+    bool holeClimbDown(uint8_t *rdram, uint32_t fighter);
+    // For the computer: the place on the roof by an open hole's rim nearest (x, z) to climb down through it from ((nx, nz)
+    // the way down into the hole); false: no hole open
+    bool holeClimbPlace(float x, float z, float &gx, float &gz, float &nx, float &nz);
     // For the computer (stage 5b-3): the place on the strip outside to climb from that is nearest (x, z) (in front of a
     // wall piece, not by the door; (nx, nz) the piece's outward normal); the place on the roof by its edge nearest
     // (x, z), clear of its corners, within the climb down's reach ((nx, nz) the edge's outward normal)

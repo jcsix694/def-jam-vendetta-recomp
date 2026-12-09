@@ -1,9 +1,16 @@
-// Def Jam Vendetta (USA, SLUS-20639) - every fighter at their own size class in the scenes (the intros, the victories).
+// Def Jam Vendetta (USA, SLUS-20639) - every fighter at their own size class, in the match and in the scenes (the
+// intros, the victories). On by default; settings.toml gameplay.size_accurate_wrestlers = false (VENDETTA_SIZE_ACCURATE=0)
+// leaves the game exactly as it is: none of this file's hooks are put in. VENDETTA_SIZELOG=1 prints every size set
+// ("[sizes] slot N: X from its caller (ra), Y given"), on or off (off: the hook then only watches).
 // Copied into ps2xRuntime/src/runner/ by tools/sync_generated.py; edit this file in the repo's overrides/ folder.
 //
 // The size classes (0.95 / 1.0 / 1.05 a record, the table at vendetta_store::kSizeClasses) scale the fighter's world
-// matrix (the WRS header's +0x08, written by FUN_001b35a8). config/patches.toml has FUN_00125568 (a scene's fighter
-// set up, from the scene player FUN_001252a0) take the class instead of 1.0. Two things follow from it, put right here:
+// matrix (the WRS header's +0x08), written by FUN_001b35a8(slot $a0, scale $f12), which only two routines call:
+// FUN_001264b0 (once a match, at DEMO:finish) and FUN_00125568 (a scene's fighter set up, from the scene player
+// FUN_001252a0). The game uses the classes only with a 1.0 fighter in the match: all one class = all 1.0; only 0.95
+// and 1.05 = the 1.05 ones at 1.0; and every scene at 1.0 (but the girl fights' after-fight scenes, 0x22FDE6 bit 2).
+// Here FUN_001b35a8 is handed the fighter's own class whatever its caller chose. Two things follow from it in the
+// scenes, put right here:
 //
 // - The floor. In the fight a fighter's anchor (+0xCC) is on the mat (y 10.5) and the clip's heights are measured from
 //   it, so the scale keeps the feet on the mat. A scene's anchor is its entry's place, (0, 0, 0), and the scale works
@@ -25,16 +32,24 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <iostream>
+
+#include "vendetta_store.h"
 
 namespace vendetta_scene_sizes
 {
     constexpr uint32_t kScenePlayer = 0x1252A0u;    // FUN_001252a0(scene): a scene starts
     constexpr uint32_t kSceneFighter = 0x125568u;   // FUN_00125568(fighter, entry): a scene's fighter set up
     constexpr uint32_t kNormalise = 0x12F570u;      // FUN_0012f570(vector)
+    constexpr uint32_t kSetScale = 0x1B35A8u;       // FUN_001b35a8(slot, scale): a fighter's model scale
     constexpr uint32_t kPathPlayerCall = 0x10431Cu; // the return address of FUN_00104278's call to it
     constexpr uint32_t kPathNumber = 0x22B50Cu;     // the camera path playing
     constexpr uint32_t kEye = 0x22FD18u;            // the camera's eye, x y z
     constexpr uint32_t kFighters = 0x22FE08u, kFighterSize = 0xCD8u;
+    constexpr uint32_t kRecord = 0x34u;             // the fighter's character record (the size table's index)
+    constexpr uint32_t kSizeRecords = 512u * 1024u / 4u; // the store's size table: one float a record
     constexpr uint32_t kSlot = 0x30u, kAnchorY = 0xD0u, kPoints = 0x150u, kPointCount = 20u;
     constexpr uint32_t kRigs = 0x1E13980u, kRigSize = 0x34Cu, kRigModel = 0x334u;
     constexpr float kMat = 10.5f;                   // the ring's mat (FUN_001260f8 places the fighters at it)
@@ -46,7 +61,9 @@ namespace vendetta_scene_sizes
         float floor = kMat; // the height the fighter is scaled from: the mat, or 0 (the arena's floor)
     };
 
-    PS2Runtime::RecompiledFunction g_scenePlayer = nullptr, g_sceneFighter = nullptr, g_normalise = nullptr;
+    PS2Runtime::RecompiledFunction g_scenePlayer = nullptr, g_sceneFighter = nullptr, g_normalise = nullptr,
+                                   g_setScale = nullptr;
+    bool g_on = false, g_log = false;
     uint32_t g_scene = 0; // the scene playing (FUN_001252a0's a0), 0 = none
     std::array<Seen, 4> g_seen{};
 
@@ -59,6 +76,33 @@ namespace vendetta_scene_sizes
         const uint32_t model = Ps2FastRead32(rdram, kRigs + kRigSize * static_cast<uint32_t>(slot) + kRigModel);
         const float s = model ? readFloat(rdram, model + 8u) : 1.0f;
         return (s > 0.5f && s < 2.0f) ? s : 1.0f;
+    }
+
+    // FUN_001b35a8: the scale its caller chose replaced by the fighter's own class.
+    void setScale(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const uint32_t slot = getRegU32(ctx, 4);
+        const float asked = ctx->f[12];
+        if (g_on && slot < 4u)
+        {
+            const int32_t record = static_cast<int32_t>(Ps2FastRead32(rdram, fighterAt(static_cast<int>(slot)) + kRecord));
+            if (record >= 0 && static_cast<uint32_t>(record) < kSizeRecords)
+            {
+                const float size = readFloat(rdram, vendetta_store::kSizeClasses + 4u * static_cast<uint32_t>(record));
+                if (size > 0.5f && size < 2.0f)
+                    ctx->f[12] = size;
+            }
+        }
+        if (g_log)
+            std::fprintf(stderr, "[sizes] slot %u: %.4f from its caller (ra 0x%X), %.4f given\n", slot, asked,
+                         getRegU32(ctx, 31), ctx->f[12]);
+        g_setScale(rdram, ctx, runtime);
+    }
+
+    bool enabled()
+    {
+        const char *value = std::getenv("VENDETTA_SIZE_ACCURATE");
+        return !value || !*value || value[0] != '0'; // on unless switched off
     }
 
     void scenePlayer(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
@@ -142,12 +186,26 @@ namespace vendetta_scene_sizes
 void installVendettaSceneSizes(PS2Runtime &runtime)
 {
     using namespace vendetta_scene_sizes;
+    g_on = enabled();
+    g_log = std::getenv("VENDETTA_SIZELOG") != nullptr;
+    if (!g_on)
+        std::cerr << "[sizes] off: the game's own sizes (gameplay.size_accurate_wrestlers = false)" << std::endl;
+    if (!g_on && !g_log)
+        return;
     g_scenePlayer = runtime.lookupFunction(kScenePlayer);
     g_sceneFighter = runtime.lookupFunction(kSceneFighter);
     g_normalise = runtime.lookupFunction(kNormalise);
-    if (!g_scenePlayer || !g_sceneFighter || !g_normalise)
+    g_setScale = runtime.lookupFunction(kSetScale);
+    if (!g_scenePlayer || !g_sceneFighter || !g_normalise || !g_setScale)
+    {
+        std::cerr << "[sizes] the game's size routines were not found: the game's own sizes" << std::endl;
+        return;
+    }
+    runtime.replaceFunction(kSetScale, setScale);
+    if (!g_on)
         return;
     runtime.replaceFunction(kScenePlayer, scenePlayer);
     runtime.replaceFunction(kSceneFighter, sceneFighter);
     runtime.replaceFunction(kNormalise, normalise);
+    std::cerr << "[sizes] on: every fighter at their own size class, in the match and the scenes" << std::endl;
 }

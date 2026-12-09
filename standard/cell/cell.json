@@ -17,6 +17,7 @@
     "computer: seconds before following its opponent up": 1,
     "computer: seconds on the roof before climbing down after its opponent": 1.5,
     "computer: seconds alone on the roof before climbing down": 20,
+    "computer: seconds after climbing down before climbing by itself again": 30,
     "computer: climbed over the cell, the chance it stays on the roof": 0.25,
     "computer: seconds before going at its opponent shaking the door": 1,
     "computer: a door shaker not close: the chance it goes to the door": 0.5,
@@ -28,6 +29,11 @@
     "the roof's panels: clear air under a body slammed": 3.6,
     "the roof's panels: a fall through, damage": 25,
     "the roof's panels: a fall through leaves at least": 5,
+    "the roof's edge: a fall off it, damage": 25,
+    "the climb down through a hole: the hips this near its rim": 8,
+    "the climb down through a hole: the hands ahead of the anchor": 4.5,
+    "the climb down through a hole: dangling, seconds": 1,
+    "the climb down through a hole: kept from a stretch's ends": 8,
     "the roof's panels: a fall through, seconds down": 4,
     "the balance: a run starts it this near an edge": 8,
     "the balance: a stagger starts it this near an edge": 6,
@@ -173,6 +179,12 @@
         "sound": "CAGE TAP LONG"
       }
     ],
+    "3276": [
+      {
+        "frame": 11,
+        "sound": "CAGE TAP LONG"
+      }
+    ],
     "326A": [
       {
         "frame": 20,
@@ -235,10 +247,33 @@
         "sound": "Controller vibration",
         "value": 2
       }
+    ],
+    "3279": [
+      {
+        "frame": 24,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 70,
+        "sound": "CAGE TAP"
+      },
+      {
+        "frame": 80,
+        "sound": "CAGE TAP LONG"
+      },
+      {
+        "frame": 95,
+        "sound": "CAGE TAP MED"
+      },
+      {
+        "frame": 109,
+        "sound": "CAGE TAP"
+      }
     ]
   },
   "speeds": {
-    "3205": 120
+    "3205": 120,
+    "3279": 120
   },
   "borrowed with the cell's values": [
     "3203",

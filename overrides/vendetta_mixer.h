@@ -8,6 +8,8 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
+#include <vector>
 
 namespace vendetta_mixer
 {
@@ -17,4 +19,8 @@ namespace vendetta_mixer
 
     // At start-up: a mixer added (at most 8; the same one once).
     void add(Mixer mixer);
+
+    // A sound file (anything FFmpeg reads) decoded whole to 48 kHz stereo, L / R interleaved: false if it can't be.
+    // (Made in vendetta_music.cpp, beside the music themes' decoder.)
+    bool decodeFile(const std::filesystem::path &file, std::vector<int16_t> &stereo);
 }

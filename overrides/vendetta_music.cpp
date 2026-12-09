@@ -898,3 +898,12 @@ namespace vendetta_music
 }
 
 void installVendettaMusic(PS2Runtime &runtime) { vendetta_music::install(runtime); }
+
+bool vendetta_mixer::decodeFile(const std::filesystem::path &file, std::vector<int16_t> &stereo)
+{
+    const std::shared_ptr<vendetta_music::Pcm> pcm = vendetta_music::decode(file);
+    if (!pcm)
+        return false;
+    stereo = std::move(pcm->samples);
+    return true;
+}

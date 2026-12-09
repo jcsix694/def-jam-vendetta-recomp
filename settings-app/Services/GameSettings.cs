@@ -41,6 +41,8 @@ public sealed class GameSettings
     public string MatchSpeed = "vendetta";  // the fight's speed: vendetta (the game's own) | nomercy (WWF No Mercy's)
     public bool CustomSpeed;                // CustomMatchSpeed instead of the preset
     public double CustomMatchSpeed = 1.0;   // MinSpeed-MaxSpeed, three decimals
+    public bool SizeAccurate = true;        // every wrestler at their own size (on by default, also when the line is missing)
+    public bool DefenceByArea = true;       // each body area's own defence (on by default, also when the line is missing)
 
     public const double MinSpeed = 0.75, MaxSpeed = 1.25;
     public const double NoMercySpeed = 0.86;   // WWF No Mercy's pace, measured against it
@@ -95,6 +97,10 @@ public sealed class GameSettings
         "                         # pace, 0.86); intros, menus and the end of a match keep the game's own speed\n" +
         "custom_speed = false     # true = custom_match_speed instead of match_speed\n" +
         "custom_match_speed = 1.000 # 0.750-1.250: 1.000 = the game's own speed, lower = slower\n" +
+        "size_accurate_wrestlers = true # every wrestler at their own size (small, normal, big) in the fight, the intros\n" +
+        "                         # and the victories; false = as on the PS2 (only with a normal-size wrestler in the fight)\n" +
+        "defence_by_area = true   # each body area (head, body, arms, legs) uses its own defence, as the game's data sets\n" +
+        "                         # it; false = as on the PS2 (only the whole-body defence, and only against head hits)\n" +
         "\n" +
         "[updates]\n" +
         "check_on_open = true     # check for a new version when the game or the settings program starts\n" +
@@ -149,6 +155,8 @@ public sealed class GameSettings
                 case "gameplay.match_speed": s.MatchSpeed = OneOf(value, s.MatchSpeed, "vendetta", "nomercy"); break;
                 case "gameplay.custom_speed": s.CustomSpeed = Bool(value, s.CustomSpeed); break;
                 case "gameplay.custom_match_speed": s.CustomMatchSpeed = Speed(value, s.CustomMatchSpeed); break;
+                case "gameplay.size_accurate_wrestlers": s.SizeAccurate = Bool(value, s.SizeAccurate); break;
+                case "gameplay.defence_by_area": s.DefenceByArea = Bool(value, s.DefenceByArea); break;
                 case "updates.check_on_open": s.CheckUpdates = Bool(value, s.CheckUpdates); break;
             }
         }
@@ -230,6 +238,8 @@ public sealed class GameSettings
             ("gameplay", "match_speed", Quote(MatchSpeed)),
             ("gameplay", "custom_speed", CustomSpeed ? "true" : "false"),
             ("gameplay", "custom_match_speed", SpeedText(CustomMatchSpeed)),
+            ("gameplay", "size_accurate_wrestlers", SizeAccurate ? "true" : "false"),
+            ("gameplay", "defence_by_area", DefenceByArea ? "true" : "false"),
             ("updates", "check_on_open", CheckUpdates ? "true" : "false"),
         };
     }

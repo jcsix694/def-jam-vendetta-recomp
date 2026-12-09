@@ -25,6 +25,8 @@
 #include <cstring>
 #include <iostream>
 
+void menuSoundsQuitPicked(uint8_t *rdram); // vendetta_menu_sounds.cpp
+
 namespace vendetta_menu
 {
     constexpr uint32_t kMainMenu = 0x155EB8u;     // FUN_00155eb8(menu)
@@ -159,6 +161,7 @@ namespace vendetta_menu
             g_asking = open = true;
             g_swallow = kCross;
             std::cerr << "[menu] Quit: asking" << std::endl;
+            menuSoundsQuitPicked(rdram); // a menu sounds theme's line for Quit
         }
         if (!g_asking)
         {

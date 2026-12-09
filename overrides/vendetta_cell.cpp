@@ -543,6 +543,7 @@ namespace vendetta_cell_walls
         bool backward = false;     // pushed off with its back to the drop: falls backward (else face first)
         float nx = 0.0f, nz = 0.0f;
         float turn = 0.0f, turned = 0.0f; // off the edge: the turn in the air to land where it fits (degrees), and so far
+        float poseFacing = 0.0f;   // thrown off the edge by a move: the falling pose's facing, before the turn
         bool lying = false; // landed and lying: its down count (+0x3F4, set by state 22's first step) raised once
         float speed = 0.0f;
         int pictures = 0;
@@ -556,6 +557,27 @@ namespace vendetta_cell_walls
         bool faceDown = false; // the face-first pair, then lying face down (52); else the cage's, then face up (51)
     };
     RoofFall g_falls[4];
+    // The climb down through a hole (the user, 2026-12-09: "the persion will "exit" the cell via teh hole, they should
+    // kinda climb down, dangle for a second or something, then drop into the ring"): the cell's 3279 (the crouch at the
+    // rim, the turn round crouched to the back to the hole, over the rim back first into the hang: one clip, the user:
+    // "make them all one animation"), the cell's dangle (3276: the cage's 3264 with the right leg hanging straight, not
+    // against a cage), the drop (3265, one pose, by gravity), the landing (3266: the cage's faces the other way from its
+    // drop, so played turned half round), standing in the ring
+    struct HoleClimb
+    {
+        bool on = false;
+        int step = 0, pictures = 0;
+        float ex = 0.0f, ez = 0.0f, nx = 0.0f, nz = 1.0f; // the rim's point, the way down into the hole
+        float fromX = 0.0f, fromZ = 0.0f;                 // where it stood
+        float cx = 0.0f, cz = 0.0f;                       // the crouch's anchor
+        float face0 = 0.0f, turn = 0.0f;                  // the facing it stood with, the turn to face the hole
+        float speed = 0.0f;
+    };
+    HoleClimb g_holeClimbs[4];
+    // 3279: the crouch, the turn round crouched and over the rim into the hang as one clip (the user, 2026-12-09: "make
+    // them all one animation"), one anchor: its hands at its end cell.json's "the hands ahead of the anchor" ahead
+    constexpr uint32_t kHoleDown = 0x3279u, kHoleDangle = 0x3276u, kHoleDrop = 0x3265u, kHoleLand = 0x3266u;
+    constexpr float kHoleCrouchTo = 24.0f; // 3279's frame the crouch ends on and the turn starts (make_hole_down.py)
     int g_lieMeasure[4] = {}; // (VENDETTA_CELLLOG) pictures until a fallen body's lying pose is measured
     // The balance at an edge (the user, 2026-11-26: an Irish whip onto an edge, the roof's or a hole's, or a strike's
     // stagger near one: a balancing clip; any strike knocks the balancing one off; not hit, back from the edge after a
@@ -630,6 +652,31 @@ namespace vendetta_cell_walls
         for (uint32_t k = 0; k < 20u; ++k)
             lowest = std::min(lowest, readFloat(rdram, f + 0x150u + 12u * k + 4u) - floor);
         s.most = std::max(s.most, lowest);
+    }
+    // receiving a move on the roof that has lifted it (cell.json's "the roof's panels: clear air under a body slammed"):
+    // the roof's edge no longer holds it, so the move can carry it over (into the hole, or off the roof's edge)
+    bool liftedReceiver(uint8_t *rdram, uint32_t f, uint32_t player)
+    {
+        const uint32_t state = Ps2FastRead32(rdram, f + kState);
+        return g_onRoof[player & 3u] && (state == 38u || state == 42u || state == 18u) &&
+               g_slamAir[player & 3u].state == state && g_slamAir[player & 3u].most >= g_numbers.panelAir;
+    }
+    // past the roof's edge: how far past the side it is furthest past (the cell's outline is convex), and that side's
+    // way down (out from the cell)
+    float pastRoofEdge(float x, float z, float &nx, float &nz)
+    {
+        float best = -1e9f;
+        for (size_t i = 0, n = g_outline.size(); i < n; ++i)
+        {
+            const auto &p = g_outline[i], &q = g_outline[(i + 1) % n];
+            const float sx = q.first - p.first, sz = q.second - p.second, len = std::sqrt(sx * sx + sz * sz);
+            if (len < 1e-6f)
+                continue;
+            const float ox = sz / len, oz = -sx / len, by = (x - p.first) * ox + (z - p.second) * oz;
+            if (by > best)
+                best = by, nx = ox, nz = oz;
+        }
+        return best;
     }
     std::vector<float> g_roofTriangles; // this picture's: x, y of three corners each, in the shadow picture's pixels
     bool g_overRoofSaid[4] = {};        // (VENDETTA_CELLLOG) a climber's shadow last said to be on the roof
@@ -1026,7 +1073,7 @@ namespace vendetta_cell_walls
     void roofHold(uint8_t *rdram, uint32_t f)
     {
         const uint32_t player = Ps2FastRead32(rdram, f + kPlayer) & 3u;
-        if (!g_onRoof[player])
+        if (!g_onRoof[player] || g_holeClimbs[player].on) // (climbing down through a hole: placed by its own state)
             return;
         const float y = readFloat(rdram, f + kY);
         if (std::fabs(y - g_numbers.height) < 0.01f)
@@ -1483,6 +1530,21 @@ namespace vendetta_cell_walls
                          g_slamAir[player].most >= g_numbers.panelAir && inHole(x, z, 0.0f))
                     markFall(rdram, f, true, "a move carried it over the hole");
             }
+            if (!g_falls[player].pending && !g_falls[player].on && liftedReceiver(rdram, f, player))
+            {
+                // receiving a move that has lifted it, its hips carried past the roof's edge at any picture: thrown off,
+                // down to the floor outside in the move's pose (as a move through the hole, the edge's fall after)
+                float nx = 0.0f, nz = 1.0f;
+                if (pastRoofEdge(x, z, nx, nz) > 0.0f)
+                {
+                    RoofFall &r = g_falls[player];
+                    r = RoofFall();
+                    r.pending = true, r.slammed = true, r.offEdge = true, r.nx = nx, r.nz = nz;
+                    std::cerr << "[cell] edge: player " << player << " thrown off the roof's edge (a move carried it over, state "
+                              << Ps2FastRead32(rdram, f + kState) << ", clip 0x" << std::hex << Ps2FastRead32(rdram, f + 0xFCu)
+                              << std::dec << ", hips " << x << " " << z << ", the way down " << nx << " " << nz << ")" << std::endl;
+                }
+            }
             runStop(rdram, f);
             trackSlamAir(rdram, f, player);
             trackWall(rdram, f, player);
@@ -1593,9 +1655,11 @@ namespace vendetta_cell_walls
             }
             if (g_onRoof[player] && g_balance[player].on)
                 continue; // balancing at the edge: placed by its own state, nearer the edge than a body is kept
+            if (g_onRoof[player] && liftedReceiver(rdram, f, player))
+                continue; // a move that has lifted it carries it: the edge doesn't hold it (thrown off, above)
             if (g_onRoof[player])
             {
-                // on the roof: held inside its edge (a body a move carries too); none of the cell's sides
+                // on the roof: held inside its edge (a body a move carries before it lifts it too); none of the cell's sides
                 vendetta_wallkeep::Fighter kept{f, {}};
                 kept.solids.push_back({g_outline, true, 1e9f, kKeep});
                 out.push_back(std::move(kept));
@@ -1799,11 +1863,13 @@ namespace vendetta_cell_walls
     // from it (its head in the outside wall, its feet in the mesh), so the body is turned toward lying along the strip,
     // only as far as it needs (none where there is room, as by the cell's corners), the way with more room; none fits:
     // the turn with the most. The lying body from cell.json's "the balance: lying, ..." (the game's lying pose measured).
-    float fallTurn(uint8_t *rdram, uint32_t f, uint32_t player, const RoofFall &r)
+    float fallTurn(uint8_t *rdram, uint32_t f, uint32_t player, const RoofFall &r, bool ownHead = false, float head = 0.0f)
     {
+        // from its anchor (a move's fall: just put under the hips for its falling pose; the body's points are the last
+        // picture's until the pose is drawn); its head toward the drop, or (a move's fall) the way `head` points, degrees
         const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
         // where it lands: out along the way down to cell.json's distance (and about a picture's push past it)
-        const float out = g_numbers.balanceFallOut + 1.0f - outsideBy(ax, az);
+        const float out = std::max(0.0f, g_numbers.balanceFallOut + 1.0f - outsideBy(ax, az));
         const float lx = ax + r.nx * out, lz = az + r.nz * out;
         const float c = g_numbers.lieClear;
         // the room left at a point: from the cell's line out, and to the outside wall (the walls' four ways)
@@ -1820,7 +1886,8 @@ namespace vendetta_cell_walls
         // the body turned by t: its two sides at its place, and its two ends (the head's toward the drop) with half its
         // width to each side (the hands by the head, the feet apart)
         auto fit = [&](float t) {
-            const float a = std::atan2(r.nx, r.nz) + t * 3.14159265f / 180.0f, ux = std::sin(a), uz = std::cos(a);
+            const float a = (ownHead ? head * 3.14159265f / 180.0f : std::atan2(r.nx, r.nz)) + t * 3.14159265f / 180.0f,
+                        ux = std::sin(a), uz = std::cos(a);
             const float w = g_numbers.lieAcross, h = w * 0.5f;
             const float hx = lx + ux * g_numbers.lieToward, hz = lz + uz * g_numbers.lieToward;
             const float fx = lx - ux * g_numbers.lieAway, fz = lz - uz * g_numbers.lieAway;
@@ -1956,11 +2023,21 @@ namespace vendetta_cell_walls
         // knocked off balancing: out over the drop as it falls (off the edge until the anchor is cell.json's distance
         // past the cell's line; through a hole until it is well inside the hole)
         float push = 0.0f;
+        if (r.slammed && r.offEdge &&
+            outsideBy(readFloat(rdram, f + kHips), readFloat(rdram, f + kHips + 8u)) < g_numbers.balanceFallOut)
+            push = g_numbers.balanceFallOutSpeed;
         if (r.pushed)
         {
             const float ax = readFloat(rdram, f + kX), az = readFloat(rdram, f + kZ);
             if (r.offEdge ? outsideBy(ax, az) < g_numbers.balanceFallOut : !inHole(ax, az, -3.0f))
                 push = g_numbers.balanceFallOutSpeed * pace;
+        }
+        if (r.slammed && r.offEdge && r.falling)
+        {
+            // thrown off the edge by a move, in its falling pose: turning to where it lands lying
+            const float step = std::max(g_numbers.fallTurn, 0.1f), off = r.turn - r.turned;
+            r.turned = std::fabs(off) <= step ? r.turn : r.turned + (off > 0.0f ? step : -step);
+            writeFloat(rdram, f + kFacing, r.poseFacing + r.turned);
         }
         writeFloat(rdram, f + kClipFacing, readFloat(rdram, f + kFacing)); // (the falling pose's own left it unset)
         if (y - r.speed * pace > landAt)
@@ -2026,7 +2103,14 @@ namespace vendetta_cell_walls
                     const float dx = hx - std::sin(a) * z1 - readFloat(rdram, f + kX), dy = hy - y1 - readFloat(rdram, f + kY),
                                 dz = hz - std::cos(a) * z1 - readFloat(rdram, f + kZ);
                     moveBy(rdram, f, dx, dy, dz);
-                    std::cerr << "[cell] panels: player " << player << " through the hole (the move's head from the feet "
+                    if (r.offEdge)
+                    {
+                        // off the roof's edge: the turn in the air so it lands lying where it fits on the strip
+                        r.poseFacing = facing, r.turned = 0.0f;
+                        r.turn = fallTurn(rdram, f, player, r, true, bodyHeading(rdram, f));
+                    }
+                    std::cerr << "[cell] panels: player " << player << (r.offEdge ? " off the roof's edge" : " through the hole")
+                              << " (the move's head from the feet "
                               << moveHead << " degrees off its facing " << moveFacing << ", turned to " << facing
                               << "), into the falling pose "
                               << (r.faceDown ? "face down" : "face up") << " (the move's ending " << ending
@@ -2052,7 +2136,7 @@ namespace vendetta_cell_walls
                            static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) | kInRing));
         const float full = readFloat(rdram, f + kFullHealth), health = readFloat(rdram, f + kHealth);
         const float after = std::max(std::min(health, full * g_numbers.panelFallLeaves / 100.0f),
-                                     health - full * g_numbers.panelFallDamage / 100.0f);
+                                     health - full * (r.offEdge ? g_numbers.edgeFallDamage : g_numbers.panelFallDamage) / 100.0f);
         writeFloat(rdram, f + kHealth, after);
         writeFloat(rdram, f + kLastHit, health - after);
         std::cerr << "[cell] panels: player " << player << (r.offEdge ? " lands on the floor outside after " : " lands in the ring after ")
@@ -2115,6 +2199,141 @@ namespace vendetta_cell_walls
     }
 
     // state 102 in a cell match, each picture: the door's shake (the grab, shaking with the bar, letting go)
+    void holeClimbState(uint8_t *rdram, R5900Context *ctx, uint32_t f, uint32_t player)
+    {
+        HoleClimb &h = g_holeClimbs[player];
+        ++h.pictures;
+        // nobody hits or grabs it on its way down (as a climber)
+        Ps2FastWrite16(rdram, f + kPlace, static_cast<uint16_t>(Ps2FastRead16(rdram, f + kPlace) | 0x4001u));
+        const float facing = std::atan2(h.nx, h.nz) * 180.0f / 3.14159265f;
+        const bool ended = readFloat(rdram, f + kRemaining) <= 0.0f;
+        auto root = [&](uint32_t clip, float frame, float &up, float &ahead) {
+            float across = 0.0f;
+            up = 0.0f, ahead = 0.0f;
+            return vendetta_cage::clipRoot(rdram, f, clip, frame, across, up, ahead);
+        };
+        auto say = [&](const std::string &what) {
+            std::cerr << "[cell] hole: player " << player << " " << what << " (anchor " << readFloat(rdram, f + kX) << " "
+                      << readFloat(rdram, f + kY) << " " << readFloat(rdram, f + kZ) << ", hips "
+                      << readFloat(rdram, f + kHips) << " " << readFloat(rdram, f + kHips + 4u) << " "
+                      << readFloat(rdram, f + kHips + 8u) << ")" << std::endl;
+        };
+        // the crouch facing the hole, the turn round on the feet (No Mercy's crouched turn on the truss) and over the rim
+        // back first into the hang: one clip, 3279. Turned by the clip, not spun by the facing (the user, 2026-12-09:
+        // "the rotating still looks not smooth, make more natural"); only the little turn to face the hole squarely is
+        // the facing's, eased through the crouch
+        const float frameNow = readFloat(rdram, f + 0x110u);
+        const float u = h.step == 0 ? 0.0f : h.step == 1 ? std::clamp(frameNow / kHoleCrouchTo, 0.0f, 1.0f) : 1.0f;
+        const float eased = u * u * (3.0f - 2.0f * u);
+        if (h.step == 0)
+        {
+            h.face0 = readFloat(rdram, f + kFacing);
+            h.turn = std::remainder(facing - h.face0, 360.0f); // (only as far off the hole's way as it walked up)
+        }
+        const float turned = h.step <= 1 ? std::remainder(h.face0 + h.turn * eased, 360.0f)
+                             : h.step == 5 ? std::remainder(facing + 180.0f, 360.0f)
+                                           : facing;
+        writeFloat(rdram, f + kFacing, turned);
+        writeFloat(rdram, f + kClipFacing, turned);
+        auto lastFrame = [&](uint32_t clip) {
+            float last = 0.0f, rx = 0.0f, rz = 0.0f, at = 0.0f;
+            return vendetta_cage::clipReach(rdram, f, clip, rx, rz, at, last) ? last : 0.0f;
+        };
+        if (h.step == 0)
+        {
+            // the clip's anchor: its hands at its end on the rim (cell.json's "the hands ahead of the anchor")
+            h.cx = h.ex - h.nx * g_numbers.holeHands, h.cz = h.ez - h.nz * g_numbers.holeHands;
+            h.fromX = readFloat(rdram, f + kX), h.fromZ = readFloat(rdram, f + kZ);
+            writeFloat(rdram, f + kY, vendetta_cell::roofHeight());
+            h.step = 1;
+            say("climbs down at the hole's rim (the anchor " + std::to_string(h.cx) + " " + std::to_string(h.cz) + ")");
+            finish(rdram, ctx, f, kHoleDown, 2u);
+            return;
+        }
+        if (h.step == 1)
+        {
+            // the anchor eased from where it stood to the clip's through the crouch (only a little: it starts only where
+            // it can go straight down, and the clip has the hips where a walker is held from the rim)
+            writeFloat(rdram, f + kX, h.fromX + (h.cx - h.fromX) * eased);
+            writeFloat(rdram, f + kZ, h.fromZ + (h.cz - h.fromZ) * eased);
+            if (!ended || h.pictures < 13)
+            {
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+            // the dangle from where the clip's end has the body: the anchor moved by the two clips' roots (the dangle's
+            // first frame is the clip's last pose)
+            float upM = 0.0f, aheadM = 0.0f, upD = 0.0f, aheadD = 0.0f;
+            root(kHoleDown, lastFrame(kHoleDown), upM, aheadM);
+            root(kHoleDangle, 0.0f, upD, aheadD);
+            writeFloat(rdram, f + kX, h.cx + h.nx * (aheadM - aheadD));
+            writeFloat(rdram, f + kZ, h.cz + h.nz * (aheadM - aheadD));
+            writeFloat(rdram, f + kY, vendetta_cell::roofHeight() + upM - upD);
+            g_onRoof[player] = false; // hanging in the hole: its shadow on the mat below
+            h.step = 3, h.pictures = 0;
+            say("hangs from the rim");
+            finish(rdram, ctx, f, kHoleDangle, 0u);
+            return;
+        }
+        if (h.step == 3)
+        {
+            // dangling: the clip, and at least cell.json's seconds (its last frame held)
+            if (!ended || h.pictures < 2 || h.pictures < static_cast<int>(g_numbers.holeDangle * 60.0f))
+            {
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+            h.step = 4, h.pictures = 0, h.speed = 0.0f;
+            say("lets go");
+            finish(rdram, ctx, f, kHoleDrop, 2u);
+            return;
+        }
+        if (h.step == 4)
+        {
+            // the drop: by gravity (the cage's "the drop outside, times gravity"), the dropping pose held; when the hips
+            // are as high over the mat as the landing's first frame has them, the landing, its anchor on the mat
+            const float times = vendetta_cage::cageFile().numbers.dropGravity;
+            h.speed += 9.8f * (22.0f / 1.85f) / 3600.0f * (times > 0.0f ? times : 1.0f);
+            float upD = 0.0f, aheadD = 0.0f, upL = 0.0f, aheadL = 0.0f;
+            root(kHoleDrop, 0.0f, upD, aheadD);
+            root(kHoleLand, 0.0f, upL, aheadL);
+            const float y = readFloat(rdram, f + kY), landAt = kMatHeight + upL - upD;
+            if (y - h.speed > landAt)
+            {
+                writeFloat(rdram, f + kY, y - h.speed);
+                ctx->pc = getRegU32(ctx, 31);
+                return;
+            }
+            // (3266 faces the other way from 3265: played turned half round, its hips where the drop's are)
+            const float a = facing * 3.14159265f / 180.0f;
+            moveBy(rdram, f, std::sin(a) * (aheadD + aheadL), kMatHeight - y, std::cos(a) * (aheadD + aheadL));
+            Ps2FastWrite16(rdram, f + kPlace,
+                           static_cast<uint16_t>((Ps2FastRead16(rdram, f + kPlace) & ~(kOnApron | kOnFloor | 0x100u)) | kInRing));
+            g_side[player] = 0;
+            h.step = 5, h.pictures = 0;
+            writeFloat(rdram, f + kFacing, std::remainder(facing + 180.0f, 360.0f));
+            writeFloat(rdram, f + kClipFacing, std::remainder(facing + 180.0f, 360.0f));
+            say("lands in the ring");
+            finish(rdram, ctx, f, kHoleLand, 0u);
+            return;
+        }
+        // the landing: at its end standing in the ring, facing the way the body does (the hips' left to right, turned)
+        if (!ended || h.pictures < 2)
+        {
+            ctx->pc = getRegU32(ctx, 31);
+            return;
+        }
+        auto at = [&](uint32_t k, uint32_t c) { return readFloat(rdram, f + 0x150u + 12u * k + c); };
+        const float dx = at(14u, 0u) - at(17u, 0u), dz = at(14u, 8u) - at(17u, 8u);
+        const float stands = std::remainder(std::atan2(dx, dz) * 180.0f / 3.14159265f - 90.0f, 360.0f);
+        writeFloat(rdram, f + kFacing, stands);
+        writeFloat(rdram, f + kClipFacing, stands);
+        h = HoleClimb();
+        say("stands in the ring, facing " + std::to_string(stands));
+        setState(rdram, f, kStanding);
+        finish(rdram, ctx, f, 0u);
+    }
+
     void doorState(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_runtime = runtime;
@@ -2123,6 +2342,11 @@ namespace vendetta_cell_walls
         if (g_falls[player].on)
         {
             roofFallState(rdram, ctx, fighter, player);
+            return;
+        }
+        if (g_holeClimbs[player].on)
+        {
+            holeClimbState(rdram, ctx, fighter, player);
             return;
         }
         if (g_balance[player].on)
@@ -2420,6 +2644,8 @@ namespace vendetta_cell_walls
                                {"computer: seconds on the roof before climbing down after its opponent", &g_numbers.cpuAfter,
                                 0.0f, 60.0f},
                                {"computer: seconds alone on the roof before climbing down", &g_numbers.cpuAlone, 0.0f, 600.0f},
+                               {"computer: seconds after climbing down before climbing by itself again", &g_numbers.cpuDownWait,
+                                0.0f, 600.0f},
                                {"computer: climbed over the cell, the chance it stays on the roof", &g_numbers.cpuOverStay, 0.0f, 1.0f},
                                {"computer: a door shaker not close: the chance it goes to the door", &g_numbers.cpuDoorGo, 0.0f, 1.0f},
                                {"computer: a climber: the chance it climbs too, in place of shaking", &g_numbers.cpuClimbToo, 0.0f, 1.0f},
@@ -2430,6 +2656,11 @@ namespace vendetta_cell_walls
                                {"the roof's panels: clear air under a body slammed", &g_numbers.panelAir, 0.0f, 100.0f},
                                {"the roof's panels: a fall through, damage", &g_numbers.panelFallDamage, 0.0f, 100.0f},
                                {"the roof's panels: a fall through leaves at least", &g_numbers.panelFallLeaves, 0.0f, 100.0f},
+                               {"the roof's edge: a fall off it, damage", &g_numbers.edgeFallDamage, 0.0f, 100.0f},
+                               {"the climb down through a hole: the hips this near its rim", &g_numbers.holeReach, 0.0f, 30.0f},
+                               {"the climb down through a hole: the hands ahead of the anchor", &g_numbers.holeHands, 0.0f, 20.0f},
+                               {"the climb down through a hole: dangling, seconds", &g_numbers.holeDangle, 0.0f, 10.0f},
+                               {"the climb down through a hole: kept from a stretch's ends", &g_numbers.holeClear, 0.0f, 30.0f},
                                {"the roof's panels: a move through a hole, the falling pose this far below the roof", &g_numbers.panelMoveFall, 0.0f, 60.0f},
                                {"the roof's panels: a fall through, seconds down", &g_numbers.panelFallDown, 0.0f, 60.0f},
                                {"the balance: a run starts it this near an edge", &g_numbers.balanceRunNear, 0.0f, 60.0f},
@@ -2620,6 +2851,7 @@ void vendetta_cell::matchStarting(uint8_t *rdram)
     std::fill(std::begin(g_panelHits), std::end(g_panelHits), 0);
     std::fill(std::begin(g_slamAir), std::end(g_slamAir), SlamAir());
     std::fill(std::begin(g_falls), std::end(g_falls), RoofFall());
+    std::fill(std::begin(g_holeClimbs), std::end(g_holeClimbs), HoleClimb());
     std::fill(std::begin(g_lastWall), std::end(g_lastWall), 0u);
     std::fill(std::begin(g_wallState), std::end(g_wallState), 0u);
     g_holeBoxes.clear(), g_holeEdges.clear(), g_holeMask = -1;
@@ -2847,7 +3079,10 @@ uint32_t vendetta_cell::walls(uint8_t *rdram, uint32_t fighter, uint32_t gameLis
     {
         // the roof's edge only (nothing else reaches up there), and the hole's rim; not the rim for one receiving a move
         // (a grapple's, a running grab's, a running attack's: their moves ask for the push too), so a slam can land it in
+        // once the move has lifted it, no walls at all (the list's own end: empty), so the move can carry it off the edge
         const uint32_t state = Ps2FastRead32(rdram, fighter + kState);
+        if (liftedReceiver(rdram, fighter, Ps2FastRead32(rdram, fighter + kPlayer) & 3u))
+            return kRoofEdgeList + 4u;
         return state == 38u || state == 42u || state == 18u ? kRoofEdgeList : kRoofList;
     }
     return sideList(rdram, list, sideOf(rdram, fighter));
@@ -3295,6 +3530,76 @@ bool vendetta_cell::roofEdge(uint8_t *rdram, uint32_t fighter, float reach, floa
         side = CageSide{ox, oz, p.first * ox + p.second * oz, p.first * oz - p.second * ox, q.first * oz - q.second * ox};
     }
     return found;
+}
+
+bool vendetta_cell::holeClimbPlace(float x, float z, float &gx, float &gz, float &nx, float &nz)
+{
+    using namespace vendetta_cell_walls;
+    float best = 1e30f;
+    for (const HoleEdge &e : g_holeEdges)
+    {
+        const float sx = e.bx - e.ax, sz = e.bz - e.az, len2 = sx * sx + sz * sz, len = std::sqrt(len2);
+        if (len2 < 1e-6f)
+            continue;
+        // (a little further in than the climb down asks: the computer presses within 2 of it)
+        const float keep = std::min(g_numbers.holeClear + 2.5f, 0.5f * len);
+        const float u = std::clamp(((x - e.ax) * sx + (z - e.az) * sz) / len2 * len, keep, len - keep) / len;
+        const float px = e.ax + sx * u + e.nx * 4.5f, pz = e.az + sz * u + e.nz * 4.5f; // where a walker is held
+        const float d = (px - x) * (px - x) + (pz - z) * (pz - z);
+        if (d < best)
+            best = d, gx = px, gz = pz, nx = -e.nx, nz = -e.nz;
+    }
+    return best < 1e30f;
+}
+
+bool vendetta_cell::holeClimbDown(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+    if (!on(rdram) || !g_onRoof[player] || g_holeEdges.empty() || g_falls[player].on || g_falls[player].pending ||
+        g_holeClimbs[player].on)
+        return false;
+    for (uint32_t clip : {kHoleDown, kHoleDangle, kHoleDrop, kHoleLand})
+        if (!vendetta_animations_cageClip(clip))
+            return false;
+    // the hole's rim nearest the hips within cell.json's reach, the stick toward the hole (the way down: -the rim's
+    // normal), where the whole body is along the hole (as the balance: kept from the rim's corners)
+    const float hx = readFloat(rdram, fighter + kHips), hz = readFloat(rdram, fighter + kHips + 8u);
+    const uint32_t held = Ps2FastRead32(rdram, fighter + kHeld) & 0xFu;
+    float best = g_numbers.holeReach;
+    const HoleEdge *found = nullptr;
+    float fx = 0.0f, fz = 0.0f;
+    for (const HoleEdge &e : g_holeEdges)
+    {
+        const float sx = e.bx - e.ax, sz = e.bz - e.az, len2 = sx * sx + sz * sz;
+        if (len2 < 1e-6f || !(held & stickInto(e.nx, e.nz)))
+            continue;
+        const float t = ((hx - e.ax) * sx + (hz - e.az) * sz) / len2, len = std::sqrt(len2);
+        if (t < 0.0f || t > 1.0f)
+            continue;
+        const float in = (e.ax - hx) * -e.nx + (e.az - hz) * -e.nz; // ahead to the rim along the way down
+        if (in < -1.0f || in > best)
+            continue;
+        // only where it can go straight down: clear of the stretch's ends (a panel's corner or the beam between two
+        // open panels: the body went down through it at a seam), cell.json's "the climb down through a hole: kept from
+        // a stretch's ends"; nearer an end nothing happens (the user: "Why not only allow escaping in the correct area
+        // so no glide": moved along to clear it, the body slid sideways)
+        const float keep = std::min(g_numbers.holeClear, 0.5f * len);
+        if (t * len < keep - 0.5f || t * len > len - keep + 0.5f)
+            continue;
+        best = in, found = &e;
+        const float u = std::clamp(t * len, keep, len - keep) / len;
+        fx = e.ax + sx * u, fz = e.az + sz * u;
+    }
+    if (!found)
+        return false;
+    HoleClimb &h = g_holeClimbs[player];
+    h = HoleClimb();
+    h.on = true, h.ex = fx, h.ez = fz, h.nx = -found->nx, h.nz = -found->nz;
+    std::cerr << "[cell] hole: player " << player << " climbs down through the hole at (" << fx << ", " << fz
+              << "), the way down " << h.nx << " " << h.nz << " (the hips " << best << " from the rim)" << std::endl;
+    setState(rdram, fighter, kShakeState); // state 102 runs this picture: the crouch
+    return true;
 }
 
 bool vendetta_cell::climbPlace(float x, float z, float &gx, float &gz, float &nx, float &nz)

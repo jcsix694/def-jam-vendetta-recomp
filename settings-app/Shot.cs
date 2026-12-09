@@ -295,6 +295,11 @@ internal static class Shot
         s.Multitap = false;
         s.Vibration3 = false;
         s.UnlockAll = true;
+        // size-accurate wrestlers: on when the file has no line for it (a file from before it), then turned off
+        Console.WriteLine($"size-accurate wrestlers as loaded: {s.SizeAccurate}");
+        s.SizeAccurate = false;
+        Console.WriteLine($"defence by body area as loaded: {s.DefenceByArea}");
+        s.DefenceByArea = false;
         // match speed: the No Mercy preset, then Custom from it, a typed speed, one out of range, Custom off again
         s.MatchSpeedIndex = 1;
         s.CustomSpeed = true;

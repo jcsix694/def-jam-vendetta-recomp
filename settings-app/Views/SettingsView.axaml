@@ -516,6 +516,32 @@
                         </Grid>
                     </Border>
                 </StackPanel>
+                <StackPanel>
+                    <TextBlock Classes="cap" Text="FIXES" />
+                    <Border Classes="capline" />
+                    <Border Classes="row">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Classes="label" Text="Size-accurate wrestlers" />
+                                <TextBlock Classes="hint" TextWrapping="Wrap"
+                                           Text="Wrestlers come in three sizes: small, normal and big. The original game only shows them when a normal-size wrestler is in the match, and the intros and victories show everyone at one size. On = every wrestler always at their own size. Off = as on the PS2" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" OnContent="" OffContent="" VerticalAlignment="Center"
+                                          IsChecked="{Binding SizeAccurate}" />
+                        </Grid>
+                    </Border>
+                    <Border Classes="row">
+                        <Grid ColumnDefinitions="*,Auto" ColumnSpacing="16">
+                            <StackPanel VerticalAlignment="Center" Spacing="2">
+                                <TextBlock Classes="label" Text="Defence by body area" />
+                                <TextBlock Classes="hint" TextWrapping="Wrap"
+                                           Text="A bug in the original game: each wrestler's defence for the head, body, arms and legs is in the game's data but never used. Only the whole-body value is kept, and only against head hits. On = each body area uses its own defence. Off = as on the PS2" />
+                            </StackPanel>
+                            <ToggleSwitch Grid.Column="1" OnContent="" OffContent="" VerticalAlignment="Center"
+                                          IsChecked="{Binding DefenceByArea}" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
             </StackPanel>
         </ScrollViewer>
     </Panel>

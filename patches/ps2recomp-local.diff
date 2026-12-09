@@ -17189,10 +17189,10 @@ index 0000000..8bb1d56
 +}
 diff --git a/ps2xRuntime/src/lib/ps2_host_settings.cpp b/ps2xRuntime/src/lib/ps2_host_settings.cpp
 new file mode 100644
-index 0000000..0396c38
+index 0000000..d0bcff5
 --- /dev/null
 +++ b/ps2xRuntime/src/lib/ps2_host_settings.cpp
-@@ -0,0 +1,612 @@
+@@ -0,0 +1,626 @@
 +#include "runtime/ps2_host_settings.h"
 +
 +#include <algorithm>
@@ -17268,6 +17268,10 @@ index 0000000..0396c38
 +            "                         # pace, 0.86); intros, menus and the end of a match keep the game's own speed\n"
 +            "custom_speed = false     # true = custom_match_speed instead of match_speed\n"
 +            "custom_match_speed = 1.000 # 0.750-1.250: 1.000 = the game's own speed, lower = slower\n"
++            "size_accurate_wrestlers = true # every wrestler at their own size (small, normal, big) in the fight, the intros\n"
++            "                         # and the victories; false = as on the PS2 (only with a normal-size wrestler in the fight)\n"
++            "defence_by_area = true   # each body area (head, body, arms, legs) uses its own defence, as the game's data sets\n"
++            "                         # it; false = as on the PS2 (only the whole-body defence, and only against head hits)\n"
 +            "\n"
 +            "[updates]\n"
 +            "check_on_open = true     # check for a new version when the game or the settings program starts\n"
@@ -17608,6 +17612,16 @@ index 0000000..0396c38
 +                text << speed;
 +                fillSwitch("VENDETTA_MATCH_SPEED", text.str());
 +            }
++            // every fighter at their own size class (vendetta_scene_sizes.cpp, VENDETTA_SIZE_ACCURATE): on by default,
++            // also when the line is missing (a file from before it), so an update turns it on
++            bool sizeAccurate = true;
++            reader.boolean("gameplay.size_accurate_wrestlers", sizeAccurate);
++            fillSwitch("VENDETTA_SIZE_ACCURATE", sizeAccurate ? "1" : "0");
++            // the defence by body area (vendetta_defence.cpp, VENDETTA_DEFENCE_BY_AREA): on by default, also when the
++            // line is missing (a file from before it), so an update turns it on
++            bool defenceByArea = true;
++            reader.boolean("gameplay.defence_by_area", defenceByArea);
++            fillSwitch("VENDETTA_DEFENCE_BY_AREA", defenceByArea ? "1" : "0");
 +            // the update check when the game starts (ps2_host_update.cpp, VENDETTA_UPDATE_CHECK): the same switch as
 +            // the settings program's own check, on by default, also when the line is missing
 +            bool checkUpdates = true;

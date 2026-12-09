@@ -26,7 +26,7 @@ public partial class SettingsViewModel : ObservableObject
         nameof(ShapeIndex), nameof(RendererIndex), nameof(ScaleIndex), nameof(FilterIndex), nameof(Sharpening),
         nameof(Volume), nameof(Reverb), nameof(Multitap), nameof(Vibration1), nameof(Vibration2), nameof(Vibration3),
         nameof(Vibration4), nameof(Sharp2D), nameof(KeyboardIndex), nameof(CheckUpdates), nameof(CameraIndex),
-        nameof(UnlockAll), nameof(MatchSpeedIndex), nameof(CustomSpeed), nameof(CustomMatchSpeed),
+        nameof(UnlockAll), nameof(MatchSpeedIndex), nameof(CustomSpeed), nameof(CustomMatchSpeed), nameof(SizeAccurate), nameof(DefenceByArea),
     };
 
     private readonly GameFolder _folder;
@@ -143,6 +143,8 @@ public partial class SettingsViewModel : ObservableObject
     // Controls
     // Gameplay
     [ObservableProperty] private bool _unlockAll;
+    [ObservableProperty] private bool _sizeAccurate = true;
+    [ObservableProperty] private bool _defenceByArea = true;
     /// <summary>The match speed preset: 0 Def Jam Vendetta (the game's own), 1 WWF No Mercy.</summary>
     [ObservableProperty] private int _matchSpeedIndex;
     /// <summary>Custom speed: the slider / box instead of the preset.</summary>
@@ -332,6 +334,8 @@ public partial class SettingsViewModel : ObservableObject
             MatchSpeedIndex = Math.Max(0, Array.IndexOf(SpeedPresets, s.MatchSpeed));
             CustomSpeed = s.CustomSpeed;
             CustomMatchSpeed = s.CustomMatchSpeed;
+            SizeAccurate = s.SizeAccurate;
+            DefenceByArea = s.DefenceByArea;
             CustomSpeedText = GameSettings.SpeedText(s.CustomMatchSpeed);
             CheckUpdates = s.CheckUpdates;
         }
@@ -423,6 +427,8 @@ public partial class SettingsViewModel : ObservableObject
         MatchSpeed = SpeedPresets[Math.Clamp(MatchSpeedIndex, 0, 1)],
         CustomSpeed = CustomSpeed,
         CustomMatchSpeed = CustomMatchSpeed,
+        SizeAccurate = SizeAccurate,
+        DefenceByArea = DefenceByArea,
         CheckUpdates = CheckUpdates,
     };
 

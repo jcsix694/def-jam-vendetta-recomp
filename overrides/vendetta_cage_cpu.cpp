@@ -571,6 +571,7 @@ namespace vendetta_cage_cpu
         int climbTurn = 0, climbLeg = 0;
         bool paused = false;      // its own climb paused by a hit or a grab (said once)
         bool over = false;        // its climb was to get by a cut in the strip (kClimbOver): on the roof, stay or go on
+        bool throughHole = false; // its climb down is through a hole in the roof (into the ring), not off the edge
     };
     CellCpu g_cellCpu[4];
     // kClimbOver: no walk on the strip reaches where it is going (six sides: the strip cut at its two side corners, its
@@ -846,8 +847,18 @@ namespace vendetta_cage_cpu
                     own(0u, 0u);
                     return true;
                 }
+                // its opponent inside the cell (or none) and a hole open in the roof: down through the hole instead
+                // when its rim is nearer than the edge (the hole lands it in the ring; the edge on the strip outside)
+                float hgx = 0.0f, hgz = 0.0f, hnx = 0.0f, hnz = 0.0f;
+                const bool inside = !target || indexOf(target) < 0 || vendetta_cell::fighterSide(rdram, target) == 0;
+                c.throughHole = inside && vendetta_cell::holeClimbPlace(hx, hz, hgx, hgz, hnx, hnz) &&
+                                (hgx - hx) * (hgx - hx) + (hgz - hz) * (hgz - hz) <
+                                    (c.gx - hx) * (c.gx - hx) + (c.gz - hz) * (c.gz - hz);
+                if (c.throughHole)
+                    c.gx = hgx, c.gz = hgz, c.nx = hnx, c.nz = hnz;
                 c.climb = kClimbDown, c.climbPictures = 0.0f;
-                say("goes to climb down off the roof at " + place(c.gx, c.gz));
+                say(std::string(c.throughHole ? "goes to climb down through the hole at " : "goes to climb down off the roof at ") +
+                    place(c.gx, c.gz));
             }
             c.climbPictures += step;
             if (c.climbPictures > 600.0f)
@@ -859,7 +870,7 @@ namespace vendetta_cage_cpu
             }
             float dx = c.gx - hx, dz = c.gz - hz;
             float wx = 0.0f, wz = 0.0f;
-            if (vendetta_cell::holeDetour(hx, hz, c.gx, c.gz, kHoleWay, wx, wz))
+            if (!c.throughHole && vendetta_cell::holeDetour(hx, hz, c.gx, c.gz, kHoleWay, wx, wz))
                 dx = wx - hx, dz = wz - hz; // round the hole first
             if (dx * dx + dz * dz > 2.0f * 2.0f || (dx != c.gx - hx || dz != c.gz - hz))
                 own(bitsToward(dx, dz), 0u);
@@ -872,7 +883,12 @@ namespace vendetta_cage_cpu
         if (standing && c.climb != kClimbOver)
             c.over = false;
         if (c.climb == kClimbDown)
-            c.climb = kNoClimb;
+        {
+            // down from the roof (the edge or a hole): it fights a while before its own climbs' chances (the rolls below
+            // come once sinceClimbRoll reaches a second's pictures)
+            c.climb = kNoClimb, c.sinceClimbRoll = 60.0f - pictureSeconds(n.cpuDownWait, false);
+            say("down from the roof: no climb by itself for " + std::to_string(n.cpuDownWait) + " s");
+        }
         if (!up)
         {
             c.follow = -1.0f;
