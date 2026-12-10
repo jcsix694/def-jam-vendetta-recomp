@@ -62,6 +62,7 @@
 #include "vendetta_clipsounds.h"
 #include "vendetta_mods.h"
 #include "vendetta_moves.h"
+#include "vendetta_movement.h"
 #include "vendetta_store.h"
 #include "vendetta_wrestlers.h"
 
@@ -802,6 +803,7 @@ namespace vendetta_animations
         std::string name;
         ModClip *clip = nullptr;
         int moveClip = -1; // one of a new move's animations (vendetta_moves), its place in that list
+        int setClip = -1;  // one of a movement set's animations (vendetta_moves), its place in that list
         int cageNumber = -1; // one of the cage's clips, its number
         bool cell = false;   // ... from the cell's folder in a cell match: its values are the cell's (cell.json)
     };
@@ -866,7 +868,8 @@ namespace vendetta_animations
     };
 
     // The match's clips: its new animations and its new moves' animations as clips 2003 and up, then every replacement.
-    void applyClips(const std::set<std::string> &moveNames, const std::set<std::string> &animationNames, Counts &counts)
+    void applyClips(const std::set<std::string> &moveNames, const std::set<std::string> &animationNames,
+                    const std::set<std::string> &setNames, Counts &counts)
     {
         // the game's own clips by name (only those: "replace" is for the game's clips)
         std::unordered_map<std::string, std::vector<Clip *>> byName;
@@ -896,8 +899,24 @@ namespace vendetta_animations
         // move's in a row (vendetta_moves.h)
         vendetta_moves::load(moveNames, room - static_cast<uint32_t>(added.size()));
         const std::vector<vendetta_moves::ClipToAdd> moveClips = vendetta_moves::clipsToAdd();
+        // the movement sets the match's wrestlers name, in the room left, their parts in a row (vendetta_movement.h)
+        vendetta_moves::loadSets(setNames, room - static_cast<uint32_t>(added.size() + std::min<size_t>(moveClips.size(), room - added.size())));
+        const std::vector<vendetta_moves::ClipToAdd> setClips = vendetta_moves::setClipsToAdd();
         for (const std::filesystem::path &file : vendetta_moves::filesRead())
             track(file);
+        for (size_t i = 0; i < setClips.size(); ++i)
+        {
+            ModClip clip;
+            clip.modName = setClips[i].from;
+            clip.fileName = setClips[i].name;
+            clip.bytes = *setClips[i].bytes;
+            clip.hasSounds = true; // a set's animation plays exactly its settings file's sounds (none = silent)
+            clip.sounds = *setClips[i].sounds;
+            ModClip &kept = g_modClips[std::filesystem::path("movement clip " + std::to_string(i))] = std::move(clip);
+            NewClip item{setClips[i].name, &kept};
+            item.setClip = static_cast<int>(i);
+            added.push_back(item);
+        }
         for (size_t i = 0; i < moveClips.size(); ++i)
         {
             ModClip clip;
@@ -994,6 +1013,8 @@ namespace vendetta_animations
                 vendetta_clipsounds::setSounds(soundName, item.clip->sounds, clip.from + " (" + clip.name + ")");
             if (item.moveClip >= 0)
                 vendetta_moves::clipNumbered(static_cast<size_t>(item.moveClip), clip.index);
+            if (item.setClip >= 0)
+                vendetta_moves::setClipNumbered(static_cast<size_t>(item.setClip), clip.index);
             if (item.cageNumber >= 0)
             {
                 g_cageIds[static_cast<uint32_t>(item.cageNumber)] = clip.index;
@@ -1322,7 +1343,8 @@ namespace vendetta_animations
     {
         const auto start = std::chrono::steady_clock::now();
         resetToGame();
-        const SlotChanges changes = readSlotChanges(attiresFor(std::vector<int32_t>(records.begin(), records.end())));
+        const std::set<uint32_t> attires = attiresFor(std::vector<int32_t>(records.begin(), records.end()));
+        const SlotChanges changes = readSlotChanges(attires);
         std::set<std::string> moveNames, animationNames;
         for (const auto &[where, change] : changes)
         {
@@ -1332,8 +1354,9 @@ namespace vendetta_animations
                 animationNames.insert(upper(change.value));
         }
         Counts counts;
-        applyClips(moveNames, animationNames, counts);
-        vendetta_moves::apply(); // the new moves' records, names, cameras (their clips were added just above)
+        applyClips(moveNames, animationNames, vendetta_movement::setNames(attires), counts);
+        vendetta_moves::apply(); // the new moves' records, names, cameras; the sets' clips' (their clips were added just above)
+        vendetta_movement::matchLoaded(attires); // each wrestler's own stance, walk, run, ... as clips
         applySlots(changes, counts);
         vendetta_clipsounds::place();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();

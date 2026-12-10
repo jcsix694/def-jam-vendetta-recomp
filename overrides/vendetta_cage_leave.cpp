@@ -37,6 +37,7 @@
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
 #include "vendetta_cage_file.h"
+#include "vendetta_movement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -69,7 +70,7 @@ namespace vendetta_cage_leave
     constexpr uint16_t kInRing = 4u, kOnApron = 8u, kOnFloor = 0x10u, kCantBeGrabbed = 0x1u, kCantBeHit = 0x4000u;
     constexpr uint8_t kOutOfMatch = 0x10u, kInPlay = 2u, kTeamB = 4u;
     constexpr uint32_t kStanding = 2u, kLying = 0x16u, kWalkingOut = 0x78u;
-    constexpr uint32_t kStanceClips = 0x2710u;    // standing: the clip 0x2710 + the fighter's style
+    constexpr uint32_t kStanceClips = 0x2710u;    // standing: the clip 0x2710 + the fighter's style (or its wrestler's own)
     constexpr uint32_t kRingOut = 0x8BCu;         // the movement style's ring climbs: 0x08 / 0x20 / 0x40 athletic,
                                                   // 0x10 heavy, 0x80 a woman
     constexpr uint32_t kOutNormal = 0x27E5u, kOutHeavy = 0x27EBu, kOutWoman = 0x27F9u; // I101 / I107 / I121 (+ 1: on
@@ -116,6 +117,11 @@ namespace vendetta_cage_leave
         ctx->pc = getRegU32(ctx, 31);
     }
     bool inMatch(uint8_t *rdram, uint32_t f) { return static_cast<int32_t>(Ps2FastRead32(rdram, f + kPlayer)) != -1; }
+    uint32_t stanceOf(uint8_t *rdram, uint32_t fighter)
+    {
+        const int own = vendetta_movement::stanceClip(rdram, fighter);
+        return own >= 0 ? static_cast<uint32_t>(own) : kStanceClips + Ps2FastRead32(rdram, fighter + kStyle);
+    }
     const char *fallName(uint32_t bit) { return bit == 1u ? "a pin" : bit == 2u ? "a submission" : bit == 4u ? "a knockout" : "a fall"; }
 
     // a team-mate of this fighter still fighting in the ring: in the match, in play, not out by a fall, not waiting
@@ -371,7 +377,7 @@ namespace vendetta_cage_leave
                 {
                     // standing at the ropes while it swings: the stance, the routine's one call
                     SET_GPR_U64(ctx, 4, fighter);
-                    SET_GPR_U64(ctx, 5, kStanceClips + Ps2FastRead32(rdram, fighter + kStyle));
+                    SET_GPR_U64(ctx, 5, stanceOf(rdram, fighter));
                     SET_GPR_U64(ctx, 6, 0xEu);
                     runtime->lookupFunction(kPlayClip)(rdram, ctx, runtime);
                     return;
@@ -381,6 +387,9 @@ namespace vendetta_cage_leave
                 const uint8_t style = Ps2FastRead8(rdram, fighter + kRingOut);
                 const uint32_t out = (style & 0x80u) ? kOutWoman : (style & 0x10u) ? kOutHeavy : kOutNormal;
                 l.clips[0] = out, l.clips[1] = out + 1u, l.clips[2] = kApronDown;
+                // a wrestler's own way out (its "ring out" rows: vendetta_movement.h)
+                if (uint32_t through = 0, apron = 0; vendetta_movement::ringOutToApron(rdram, fighter, through, apron))
+                    l.clips[0] = through, l.clips[1] = apron;
                 l.ownWay = true;
                 if (l.ownWay)
                 {
@@ -561,7 +570,7 @@ uint32_t vendetta_cage::leaveAside(uint8_t *rdram, uint32_t fighter, uint32_t &f
     if (index < 0 || g_leavers[index].stage != Stage::Aside)
         return 0u;
     Leaver &l = g_leavers[index];
-    const uint32_t stance = kStanceClips + Ps2FastRead32(rdram, fighter + kStyle);
+    const uint32_t stance = stanceOf(rdram, fighter);
     if (vendetta_cage::doorOpen() > 0.3f) // the door still swinging shut across the way
     {
         flags = 0xEu;

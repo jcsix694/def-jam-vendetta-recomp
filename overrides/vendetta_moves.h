@@ -66,6 +66,22 @@ namespace vendetta_moves
 
     const std::vector<std::filesystem::path> &filesRead();
 
+    // Movement sets (a wrestler's own stance, walking, run, block, dodge, pin and ring climbs; mod.json's "new":
+    // { "movement": ["movement/<name>"] }, each a folder with movement.json: "type", "name", "animations" by part, each
+    // part's .bin with its settings .json beside it, as a move's). Per match, as the moves: the sets the match's
+    // wrestlers name read (after the moves, in the room left), their clips added in a row, their playback records
+    // written by apply().
+    //   setType()          a set's type by its name (any case, or "<mod id>/<name>", or its folder's), "" if none
+    //   loadSets()         the named sets read, as many as `clipRoom` holds
+    //   setClipsToAdd()    their parts, each set's in its type's order ("<set name>: <part>")
+    //   setClipNumbered()  each one's clip id as it is added
+    //   setClip()          after apply(): the first clip of the set a name gives (its type in `type`), -1 if it isn't in
+    std::string setType(const std::string &name);
+    void loadSets(const std::set<std::string> &names, uint32_t clipRoom);
+    std::vector<ClipToAdd> setClipsToAdd();
+    void setClipNumbered(size_t which, uint32_t clipId);
+    int setClip(const std::string &name, std::string *type = nullptr);
+
     // A clip our own code plays (not a move's): its playback record plain, as a new move's animation without settings
     // (no camera, no eyes), looping or not, at a speed (100 = its own), with up to four windows {from frame, to frame,
     // what} (the move timing record's: 1-6 the ropes by the body, 7-24 one rope pulled to a hand or a foot, 25 a screen

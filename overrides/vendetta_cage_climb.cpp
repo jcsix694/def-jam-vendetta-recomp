@@ -75,6 +75,7 @@
 #include "ps2_runtime_macros.h"
 #include "vendetta_cage.h"
 #include "vendetta_cage_file.h"
+#include "vendetta_movement.h"
 #include "vendetta_cage_rules.h"
 #include "vendetta_camera.h"
 #include "vendetta_cell.h"
@@ -1526,7 +1527,8 @@ namespace vendetta_cage_climb
                 writeFloat(rdram, fighter + kFacing, toMiddle);
                 writeFloat(rdram, fighter + 0x148u, toMiddle);
                 SET_GPR_U64(ctx, 4, fighter);
-                SET_GPR_U64(ctx, 5, kStanceClips + Ps2FastRead32(rdram, fighter + kStyle));
+                const int own = vendetta_movement::stanceClip(rdram, fighter); // a wrestler's own stance (vendetta_movement.h)
+                SET_GPR_U64(ctx, 5, own >= 0 ? static_cast<uint32_t>(own) : kStanceClips + Ps2FastRead32(rdram, fighter + kStyle));
                 SET_GPR_U64(ctx, 6, 2u);
                 runtime->lookupFunction(kPlayClip)(rdram, ctx, runtime);
                 return;

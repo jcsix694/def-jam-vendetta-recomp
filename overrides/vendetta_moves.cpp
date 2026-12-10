@@ -253,6 +253,51 @@ namespace vendetta_moves
                                                 {"miss", kLAND}, {"landing without a cover", kLAND}};
         constexpr uint32_t kHoldBits = 0x2u | 0x4u | 0x8u | 0x80u | 0x100u | 0x100000u | 0x200000u | 0x400000u;
 
+        // ------------------------------------------------------------------------------------------- movement sets
+        // A wrestler's own stance, walking, run, block, dodge, pin and ring climbs (a folder with movement.json): no
+        // move record, only clips, which the game plays through its style picker (FUN_00102008) and its two ring
+        // routines (vendetta_movement.cpp). Each part is one clip, added in this order, the order the game steps
+        // through them (the walk back the walk's + 1, the pin's ten in a row, ...). Every part carries the settings the
+        // game's own clips of these kinds have: speed, loop, can't be grabbed, pushed together until, where it leaves
+        // them, the ending, windows (rope bends), sounds.
+        constexpr uint32_t kSET = mask({2, 3, 4, 10, 11, 16, 17, kWindows});
+        std::vector<Type> g_setTypes;
+
+        void buildSetTypes()
+        {
+            const auto add = [](const char *name, std::vector<std::string> parts)
+            {
+                Type t;
+                t.name = name;
+                for (const std::string &part : parts)
+                    t.roles.push_back({part, kSET});
+                g_setTypes.push_back(std::move(t));
+            };
+            add("stance", {"stance"});
+            add("walking", {"walking forward", "walking back"});
+            add("run", {"start", "loop", "stop"});
+            add("block", {"block", "hit to the head", "hit to the body", "hit to the legs"});
+            add("dodge", {"dodge"});
+            std::vector<std::string> pin;
+            for (const char *who : {"pinner", "pinned"})
+                for (const char *part : {"going down", "the hold", "kicked out", "the 3 count", "broken up"})
+                    pin.push_back(std::string(who) + ": " + part);
+            add("pin", pin);
+            add("ring out: through the ropes", {"through the ropes"});
+            add("ring out: down to the floor", {"stays on the apron", "down to the floor"});
+            add("ring in: climb up from the floor", {"climb up"});
+            add("ring in: over the ropes", {"stops on the apron", "over the ropes"});
+            add("ring in: from the apron", {"in from the apron"});
+        }
+
+        const Type *setTypeNamed(const std::string &name)
+        {
+            for (const Type &t : g_setTypes)
+                if (t.name == name)
+                    return &t;
+            return nullptr;
+        }
+
         // ------------------------------------------------------------------------------------------------- a move
         struct CameraKey
         {
@@ -285,7 +330,7 @@ namespace vendetta_moves
         class Reader
         {
         public:
-            explicit Reader(std::string mod) : m_mod(std::move(mod)) {}
+            explicit Reader(std::string mod, bool set = false) : m_mod(std::move(mod)), m_set(set) {}
             std::vector<std::string> problems;
             std::vector<std::filesystem::path> files; // every file it opened (or tried to), for the rematch's check
 
@@ -293,17 +338,17 @@ namespace vendetta_moves
             {
                 auto mv = std::make_unique<Move>();
                 mv->folder = folder;
-                const std::filesystem::path file = folder / "move.json";
+                const std::filesystem::path file = folder / (m_set ? "movement.json" : "move.json");
                 Json j;
                 if (!load(file, j))
                     return nullptr;
                 m_where = where(file);
                 const Json *type = j.find("type");
-                const Type *t = type && type->isString() ? typeNamed(type->text) : nullptr;
+                const Type *t = type && type->isString() ? (m_set ? setTypeNamed(type->text) : typeNamed(type->text)) : nullptr;
                 if (!t)
                 {
                     fail("\"type\": " + (type && type->isString() ? "\"" + type->text + "\"" : std::string("missing")) +
-                         " is not one of the move types");
+                         (m_set ? " is not one of the movement types" : " is not one of the move types"));
                     return nullptr;
                 }
                 mv->type = t->name;
@@ -610,6 +655,7 @@ namespace vendetta_moves
 
         private:
             std::string m_mod;
+            bool m_set = false; // a movement set (movement.json), not a move
             std::string m_where;
 
             std::string where(const std::filesystem::path &file) const { return m_mod + ": " + file.string(); }
@@ -891,9 +937,14 @@ namespace vendetta_moves
                         p[10] = wordOf(*v, kLeaves, "\"leaves them\"");
                 if (carries(11))
                 {
+                    // a word, or the field's own number (0-127) for a code with no word: the game's run clips carry 5,
+                    // other shared clips 10-13 and 24
                     const Json *v = s.find("ending");
-                    if (!v || !v->isString() || !g_endings.count(v->text))
-                        fail("\"ending\" should be one of the endings (\"standing\", \"lying face up (V217)\", ...)");
+                    if (v && v->type == Json::Type::Number && v->number == static_cast<double>(static_cast<int64_t>(v->number)) &&
+                        v->number >= 0.0 && v->number <= 127.0)
+                        p[11] = static_cast<uint32_t>(v->number);
+                    else if (!v || !v->isString() || !g_endings.count(v->text))
+                        fail("\"ending\" should be one of the endings (\"standing\", \"lying face up (V217)\", ...) or a number 0 to 127");
                     else
                         p[11] = g_endings.at(v->text);
                 }
@@ -1252,6 +1303,102 @@ namespace vendetta_moves
 
         std::vector<std::pair<std::string, std::unique_ptr<Move>>> g_moves; // this match's (mod, move)
         std::vector<std::filesystem::path> g_files;                         // the files this match's moves were read from
+
+        // the mods' movement sets: "new": { "movement": ["movement/<name>"] }, each a folder with movement.json
+        struct KnownSet
+        {
+            std::string mod;
+            std::string id; // the mod's
+            std::filesystem::path folder;
+            std::string name; // movement.json's "name", else the folder's
+            std::string type; // movement.json's "type" as written
+        };
+        std::vector<KnownSet> g_knownSets; // in load order
+        // upper-case name and folder name, each also as "<mod id>/<name>" -> g_knownSets, in order
+        std::unordered_map<std::string, std::vector<size_t>> g_knownSetsByName;
+
+        void indexModSets()
+        {
+            for (const vendetta_mods::Mod &mod : vendetta_mods::loadedMods())
+            {
+                const Json *section = mod.manifest.find("new");
+                const Json *list = section ? section->find("movement") : nullptr;
+                if (!list)
+                    continue;
+                if (!list->isArray())
+                {
+                    std::cerr << "[movement] " << mod.name << ": \"new\": \"movement\" should be a list of folders: "
+                              << "[\"movement/<name>\"]" << std::endl;
+                    continue;
+                }
+                for (const Json &item : list->items)
+                {
+                    if (!item.isString())
+                    {
+                        std::cerr << "[movement] " << mod.name << ": new movement: each folder should be a name in quotes" << std::endl;
+                        continue;
+                    }
+                    const std::filesystem::path file = vendetta_mods::modFile(mod, item.text + "/movement.json", "movement");
+                    if (file.empty())
+                        continue;
+                    std::vector<uint8_t> bytes;
+                    Json j;
+                    std::string error;
+                    if (!vendetta_mods::readWhole(file, bytes) ||
+                        !vendetta_mods::parseJson(std::string(bytes.begin(), bytes.end()), j, error) || !j.isObject())
+                    {
+                        std::cerr << "[movement] " << mod.name << ": " << file.string() << ": not a JSON object"
+                                  << (error.empty() ? "" : ": " + error) << " - \"" << item.text << "\" skipped" << std::endl;
+                        continue;
+                    }
+                    const Json *name = j.find("name");
+                    const Json *type = j.find("type");
+                    g_knownSets.push_back({mod.name, mod.id, file.parent_path(),
+                                           name && name->isString() && !name->text.empty() ? name->text
+                                                                                           : file.parent_path().filename().string(),
+                                           type && type->isString() ? type->text : std::string()});
+                    // its animations must be there: else the project doesn't start
+                    if (const Json *anims = j.find("animations"); anims && anims->isObject())
+                        for (const auto &[part, value] : anims->members)
+                        {
+                            if (!value.isString())
+                                continue;
+                            const std::filesystem::path clip = vendetta_mods::fileNamed(file.parent_path(), value.text);
+                            std::error_code ec;
+                            if (clip.empty() || !std::filesystem::is_regular_file(clip, ec))
+                                vendetta_mods::blocking(mod, mod.name + "'s " + g_knownSets.back().name +
+                                                                 " is missing one of its animations.");
+                        }
+                }
+            }
+            for (size_t i = 0; i < g_knownSets.size(); ++i)
+                for (const std::string &prefix : {std::string(), g_knownSets[i].id + "/"})
+                {
+                    std::vector<size_t> &byName = g_knownSetsByName[upper(prefix + g_knownSets[i].name)];
+                    byName.push_back(i);
+                    std::vector<size_t> &byFolder = g_knownSetsByName[upper(prefix + g_knownSets[i].folder.filename().string())];
+                    if (byFolder.empty() || byFolder.back() != i)
+                        byFolder.push_back(i);
+                }
+            if (!g_knownSets.empty())
+                std::cerr << "[movement] " << g_knownSets.size() << " movement set(s) in the mods; each is read at the match that uses it"
+                          << std::endl;
+        }
+
+        const std::vector<size_t> *knownSetNamed(const std::string &name)
+        {
+            const auto found = g_knownSetsByName.find(upper(name));
+            return found == g_knownSetsByName.end() ? nullptr : &found->second;
+        }
+
+        // this match's sets: (mod, the set, the name it was asked by)
+        struct MatchSet
+        {
+            std::string mod;
+            std::unique_ptr<Move> set;
+            std::vector<std::string> names; // every name a wrestler asked for it by (upper case)
+        };
+        std::vector<MatchSet> g_sets;
     }
 
     namespace
@@ -1302,6 +1449,8 @@ namespace vendetta_moves
             uint32_t clip = 0; // given by clipNumbered (0 = not added)
         };
         std::vector<Flat> g_flat;
+        std::vector<Flat> g_setFlat; // the movement sets' clips, each set's in a row
+        std::map<const Move *, uint32_t> g_setFirst; // each set that made it in whole: its first clip
         std::vector<std::pair<std::string, Move *>> g_top; // (mod, move) as read
         std::map<const Move *, uint32_t> g_record;         // each part's move record number
 
@@ -1732,6 +1881,7 @@ namespace vendetta_moves
         done = true;
         g_rdram = rdram;
         buildTypes();
+        buildSetTypes();
         buildEndings();
         moveCheck();
         indexNames();
@@ -1745,6 +1895,7 @@ namespace vendetta_moves
             return;
         done = true;
         indexModMoves();
+        indexModSets();
     }
 
     bool isMove(const std::string &name) { return knownNamed(name) != nullptr; }
@@ -1763,6 +1914,9 @@ namespace vendetta_moves
         g_moves.clear();
         g_flat.clear();
         g_top.clear();
+        g_sets.clear();
+        g_setFlat.clear();
+        g_setFirst.clear();
         g_record.clear();
         g_files.clear();
         if (!g_tablesReady)
@@ -1878,6 +2032,33 @@ namespace vendetta_moves
     {
         if (g_rdram && g_tablesReady && !g_top.empty())
             applyMoves();
+        if (!g_rdram || !g_tablesReady || g_setFlat.empty())
+            return;
+        // the movement sets that made it in whole (their clips consecutive): their clips' playback records
+        const uint32_t timing = read32(kWaza + kTimingArray);
+        const uint32_t timingStride = read32(kWaza + kTimingStride);
+        for (const MatchSet &m : g_sets)
+        {
+            std::vector<const Flat *> parts;
+            for (const Flat &f : g_setFlat)
+                if (f.move == m.set.get())
+                    parts.push_back(&f);
+            bool whole = !parts.empty();
+            for (size_t k = 0; whole && k < parts.size(); ++k)
+                whole = parts[k]->clip != 0u && parts[k]->clip == parts[0]->clip + k;
+            if (!whole)
+            {
+                std::cerr << "[movement] " << m.mod << ": " << m.set->name << " left out: not all of its animations could be added"
+                          << std::endl;
+                continue;
+            }
+            for (const Flat *f : parts)
+                packBits(f->animation->play, kPlayBits, guest(timing + f->clip * timingStride), timingStride);
+            g_setFirst[m.set.get()] = parts[0]->clip;
+            if (vendetta_mods::detailLog())
+                std::cerr << "[movement] " << m.mod << ": " << m.set->name << " (" << m.set->type << ") added as clips "
+                          << parts[0]->clip << "-" << parts.back()->clip << std::endl;
+        }
     }
 
     int recordOf(const std::string &name)
@@ -1904,6 +2085,97 @@ namespace vendetta_moves
             if (name == words)
                 return code;
         return 0u;
+    }
+
+    std::string setType(const std::string &name)
+    {
+        indexNames();
+        const std::vector<size_t> *list = knownSetNamed(name);
+        return list ? g_knownSets[list->front()].type : std::string();
+    }
+
+    void loadSets(const std::set<std::string> &names, uint32_t clipRoom)
+    {
+        if (!g_tablesReady)
+            return;
+        for (const std::string &name : names)
+        {
+            const std::vector<size_t> *list = knownSetNamed(name);
+            if (!list)
+            {
+                std::cerr << "[movement] no mod has a movement set called \"" << name << "\": the game's own is used" << std::endl;
+                continue;
+            }
+            // the same set asked for by another name: one copy
+            const std::filesystem::path &folder0 = g_knownSets[list->front()].folder;
+            if (const auto same = std::find_if(g_sets.begin(), g_sets.end(), [&](const MatchSet &m) { return m.set->folder == folder0; });
+                same != g_sets.end())
+            {
+                same->names.push_back(upper(name));
+                continue;
+            }
+            bool used = false;
+            for (size_t i : *list)
+            {
+                const KnownSet &k = g_knownSets[i];
+                Reader reader(k.mod, true);
+                std::unique_ptr<Move> set = reader.read(k.folder, false);
+                g_files.insert(g_files.end(), reader.files.begin(), reader.files.end());
+                if (!reader.problems.empty() || !set)
+                {
+                    for (const std::string &p : reader.problems)
+                        std::cerr << "[movement] " << p << std::endl;
+                    std::cerr << "[movement] " << k.mod << ": " << k.name << " left out of this match (" << reader.problems.size()
+                              << " problem" << (reader.problems.size() == 1 ? "" : "s") << ")" << std::endl;
+                    continue;
+                }
+                if (set->animations.size() > clipRoom)
+                {
+                    std::cerr << "[movement] " << k.mod << ": " << k.name << " left out of this match: the match's room for new "
+                              << "animations is used up (the numbers stop at 4,095)" << std::endl;
+                    break;
+                }
+                clipRoom -= static_cast<uint32_t>(set->animations.size());
+                g_sets.push_back({k.mod, std::move(set), {upper(name)}});
+                used = true;
+                break;
+            }
+            if (!used)
+                std::cerr << "[movement] " << name << ": no copy of it could be used in this match: the game's own is used" << std::endl;
+        }
+        for (MatchSet &m : g_sets)
+            for (Animation &a : m.set->animations)
+                g_setFlat.push_back({m.set.get(), &a, m.mod});
+    }
+
+    std::vector<ClipToAdd> setClipsToAdd()
+    {
+        std::vector<ClipToAdd> out;
+        for (const Flat &f : g_setFlat)
+            out.push_back({f.move->name + ": " + f.animation->role, f.mod, &f.animation->bytes, &f.animation->sounds});
+        return out;
+    }
+
+    void setClipNumbered(size_t which, uint32_t clipId)
+    {
+        if (which < g_setFlat.size())
+            g_setFlat[which].clip = clipId;
+    }
+
+    int setClip(const std::string &name, std::string *type)
+    {
+        const std::string want = upper(name);
+        for (const MatchSet &m : g_sets)
+            if (std::find(m.names.begin(), m.names.end(), want) != m.names.end())
+            {
+                const auto first = g_setFirst.find(m.set.get());
+                if (first == g_setFirst.end())
+                    return -1;
+                if (type)
+                    *type = m.set->type;
+                return static_cast<int>(first->second);
+            }
+        return -1;
     }
 
     void plainPlayback(uint32_t clipId, bool loop, const std::vector<PlainWindow> &windows, uint32_t speed)

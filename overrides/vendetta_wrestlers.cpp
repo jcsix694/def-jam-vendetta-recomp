@@ -19,6 +19,7 @@
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "vendetta_mods.h"
+#include "vendetta_moves.h"
 #include "vendetta_pictures.h"
 #include "vendetta_store.h"
 #include "vendetta_voicelines.h"
@@ -114,6 +115,7 @@ namespace vendetta_wrestlers
         uint8_t *g_rdram = nullptr;
         std::vector<Wrestler> g_wrestlers;
         std::vector<SlotFile> g_slotFiles;
+        std::map<uint32_t, Movement> g_movement; // by record: the attires with a "movement" of their own
         std::vector<AttirePictures> g_attirePictures; // by record - 63
         std::vector<ModelFile> g_modelFiles;          // by record - 63 (an empty model: none of its own)
         constexpr const char *kModelNames[] = {"model.wrs", "model.glb", "model.gltf"};
@@ -392,13 +394,13 @@ namespace vendetta_wrestlers
                     return file;
                 }
                 for (const auto &[key, value] : file.json.members)
-                    if (key != "profile" && key != "fight" && key != "moveset")
+                    if (key != "profile" && key != "fight" && key != "moveset" && key != "movement")
                         vendetta_mods::problem() << m_label << where << ": \"" << key << "\" isn't read"
                                                  << (key == "name" || key == "full name" || key == "height" || key == "weight" ||
                                                              key == "size" || key == "based on" || key == "sounds like" || key == "voice" ||
                                                              key == "story comment"
                                                          ? " here: it goes in \"profile\""
-                                                         : " (wrestler.json holds \"profile\", \"fight\" and \"moveset\")")
+                                                         : " (wrestler.json holds \"profile\", \"fight\", \"moveset\" and \"movement\")")
                                                  << std::endl;
                 if (const vendetta_mods::Json *profile = file.json.find("profile"); profile && profile->find("attires"))
                     vendetta_mods::problem() << m_label << where << ": \"attires\" isn't read: the attires are the folders attires\\1-3"
@@ -425,6 +427,55 @@ namespace vendetta_wrestlers
         };
 
         bool isNumber(const vendetta_mods::Json *v) { return v && v->type == vendetta_mods::Json::Type::Number; }
+
+        // wrestler.json's "movement": each row the game's style (a number), the game's set (a word) or a mod's set
+        // (its name, of that row's type); problems named in `problems`
+        void readMovement(const vendetta_mods::Json &j, Movement &out, std::vector<std::string> &problems)
+        {
+            for (const auto &[key, value] : j.members)
+            {
+                const auto row = std::find_if(movementRows().begin(), movementRows().end(),
+                                              [&](const MovementRow &r) { return key == r.key; });
+                if (row == movementRows().end())
+                {
+                    problems.push_back("\"" + key + "\" isn't one of the rows (\"stance\", \"walking\", \"run\", \"block\", "
+                                       "\"dodge\", \"pin\", \"ring out: ...\", \"ring in: ...\")");
+                    continue;
+                }
+                MovementPick pick;
+                if (row->most >= 0 && isNumber(&value))
+                {
+                    if (value.number < 0 || value.number > row->most || value.number != std::floor(value.number))
+                        problems.push_back("\"" + key + "\": the game's styles are 0-" + std::to_string(row->most) +
+                                           ", or a movement set's name");
+                    else
+                        pick.style = static_cast<int>(value.number);
+                }
+                else if (value.isString() && std::any_of(row->words.begin(), row->words.end(),
+                                                          [&](const char *w) { return value.text == w; }))
+                    pick.word = value.text;
+                else if (value.isString() && !value.text.empty())
+                {
+                    const std::string type = vendetta_moves::setType(value.text);
+                    if (type.empty())
+                        problems.push_back("\"" + key + "\": no mod has a movement set called \"" + value.text + "\"");
+                    else if (type != key)
+                        problems.push_back("\"" + key + "\": \"" + value.text + "\" is a " + type + " set, not a " + key + " one");
+                    else
+                        pick.set = value.text;
+                }
+                else
+                {
+                    std::string words;
+                    for (const char *w : row->words)
+                        words += (words.empty() ? "\"" : ", \"") + std::string(w) + "\"";
+                    problems.push_back("\"" + key + "\": " +
+                                       (row->most >= 0 ? "a style 0-" + std::to_string(row->most) : "one of " + words) +
+                                       ", or a movement set's name");
+                }
+                out.rows[key] = pick;
+            }
+        }
 
         // The grunt sets (the 9 banks at 0x2610B4, 1-based in a voice row's +0x14) by the names a mod gives them, and by
         // their files' names; the special-move sounds (+0x1C, 0x26118C).
@@ -1147,6 +1198,30 @@ namespace vendetta_wrestlers
                                       << (data ? "\"" + key + "\": " : std::string()) << problem << std::endl;
                     good = good && problems.empty();
                 }
+            // each attire's movement: its own folder's "movement", else the wrestler folder's, else none (the game's
+            // picks, by the fight values)
+            std::vector<Movement> movements(attires);
+            for (size_t k = 0; k < attires; ++k)
+            {
+                const vendetta_mods::Mod &modK = *sources[k].mod;
+                WrestlerFiles &files = filesOf(modK);
+                std::string where;
+                const vendetta_mods::Json *data = files.part(sources[k].attireFolder, sources[k].folder, "movement", where);
+                if (!data)
+                    continue;
+                std::vector<std::string> problems;
+                if (!data->isObject())
+                    problems.push_back("\"movement\" should be { ... }");
+                else
+                    readMovement(*data, movements[k], problems);
+                movements[k].modName = modK.name;
+                movements[k].wrestler = infos[k].name;
+                if (toldParts.insert(where + "#movement").second)
+                    for (const std::string &problem : problems)
+                        std::cerr << "[wrestlers] " << modK.name << ": " << infos[k].name << ": " << where << ": \"movement\": "
+                                  << problem << std::endl;
+                good = good && problems.empty();
+            }
             if (!good)
             {
                 vendetta_mods::problem() << "[wrestlers] " << mod.name << ": " << name
@@ -1267,6 +1342,10 @@ namespace vendetta_wrestlers
                 write32(vendetta_store::kVoiceMap + 4u * record,
                         info.voiceRow >= 0 ? static_cast<uint32_t>(info.voiceRow) : gameVoice(info.voiceBase));
                 w.records.push_back(record);
+                if (!movements[k].rows.empty())
+                    g_movement[record] = movements[k];
+                else
+                    g_movement.erase(record);
                 if (mod.standard)
                 {
                     // kept as made here: what a file naming it as a game wrestler gets, whatever replaces it later
@@ -1618,6 +1697,29 @@ namespace vendetta_wrestlers
                         parts.push_back("moves");
                     }
                 }
+                // "movement": its own stance, walking, run, block, dodge, pin and ring climbs (none: the game's picks)
+                if (const vendetta_mods::Json *data = files.part(attireFolder, folder, "movement", where); data)
+                {
+                    std::vector<std::string> problems;
+                    Movement movement;
+                    movement.modName = mod.name;
+                    movement.wrestler = shown;
+                    if (!data->isObject())
+                        problems.push_back("\"movement\" should be { ... }");
+                    else
+                        readMovement(*data, movement, problems);
+                    for (const std::string &problem : problems)
+                        vendetta_mods::problem() << here << ": " << where << ": \"movement\": " << problem << std::endl;
+                    if (!problems.empty())
+                        vendetta_mods::problem() << here << ": the game's movement stays" << std::endl;
+                    else
+                    {
+                        g_movement[record] = movement;
+                        parts.push_back("movement");
+                    }
+                }
+                else
+                    g_movement.erase(record);
                 // the parts named from game wrestlers (attire.json): a render / icon is its number (the story's
                 // row too), a model its DATA.BIN entry, a logo the one its unlock index gives
                 const GamePicks picks = readPicks(mod, attireFolder, folder, here);
@@ -2711,6 +2813,24 @@ namespace vendetta_wrestlers
     uint32_t endRecord() { return g_endRecord; }
 
     const std::vector<SlotFile> &slotFiles() { return g_slotFiles; }
+
+    const Movement *movement(uint32_t record)
+    {
+        const auto found = g_movement.find(record);
+        return found == g_movement.end() ? nullptr : &found->second;
+    }
+
+    const std::vector<MovementRow> &movementRows()
+    {
+        static const std::vector<MovementRow> rows = {
+            {"stance", 9, {}}, {"walking", 9, {}}, {"run", 3, {}}, {"block", 5, {}}, {"dodge", 5, {}}, {"pin", 2, {}},
+            {"ring out: through the ropes", -1, {"normal", "athletic", "heavy", "woman"}},
+            {"ring out: down to the floor", -1, {"normal", "athletic", "heavy", "woman"}},
+            {"ring in: climb up from the floor", -1, {"normal", "woman"}},
+            {"ring in: over the ropes", -1, {"normal", "heavy", "woman"}},
+            {"ring in: from the apron", -1, {"normal", "athletic A", "athletic B", "athletic C", "heavy", "woman"}}};
+        return rows;
+    }
 
     std::string gameFullName(uint32_t record) { return record < g_gameNames.size() ? g_gameNames[record].first : std::string(); }
 

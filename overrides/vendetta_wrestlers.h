@@ -78,6 +78,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -126,6 +127,34 @@ namespace vendetta_wrestlers
         std::filesystem::path textures;   // the textures folder (empty when there is none)
     };
     const ModelFile *modelFile(uint32_t record);
+
+    // A wrestler's own movement (wrestler.json's "movement", an attire's own file first, as the other parts): for each
+    // row ("stance", "walking", "run", "block", "dodge", "pin", "ring out: through the ropes", "ring out: down to the
+    // floor", "ring in: climb up from the floor", "ring in: over the ropes", "ring in: from the apron") the game's style
+    // (a number), the game's set by its word ("normal", "athletic", "heavy", "woman", ...) or a mod's movement set by
+    // its name (vendetta_moves.h). A row left out plays as the fight values ("fight") say, as the game does.
+    struct MovementPick
+    {
+        int style = -1;   // the game's style number
+        std::string word; // the game's set, by its word
+        std::string set;  // a mod's movement set, by its name
+    };
+    struct Movement
+    {
+        std::string modName, wrestler;
+        std::map<std::string, MovementPick> rows;
+    };
+    // The record's movement, or nullptr: all of it as the game picks it.
+    const Movement *movement(uint32_t record);
+
+    // The rows and, for the ring rows, the game's words each takes (a number row: its highest style).
+    struct MovementRow
+    {
+        const char *key;
+        int most;                        // the highest style number; -1: a ring row, words
+        std::vector<const char *> words; // a ring row's words, in order
+    };
+    const std::vector<MovementRow> &movementRows();
 }
 
 void installVendettaWrestlers(PS2Runtime &runtime);

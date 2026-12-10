@@ -41,6 +41,7 @@ void installVendettaCageClimb(PS2Runtime &runtime);  // vendetta_cage_climb.cpp:
 void installVendettaCageSounds(PS2Runtime &runtime); // vendetta_cage_sounds.cpp: the cage's own recordings on its clips' frames
 void installVendettaSceneSizes(PS2Runtime &runtime); // vendetta_scene_sizes.cpp: the size classes in the scenes (the floor, the camera)
 void installVendettaDefence(PS2Runtime &runtime);    // vendetta_defence.cpp: the defence by body area (VENDETTA_DEFENCE_BY_AREA)
+void installVendettaMovement(PS2Runtime &runtime);   // vendetta_movement.cpp: a wrestler's own stance, walk, run, block, dodge, pin, ring climbs
 void installVendettaMenuSounds(PS2Runtime &runtime); // vendetta_menu_sounds.cpp: menu sounds themes
 void installVendettaMatchSpeed(PS2Runtime &runtime); // vendetta_matchspeed.cpp: the fight's speed (VENDETTA_MATCH_SPEED)
 void installVendettaRing(PS2Runtime &runtime);       // vendetta_ring.cpp: a mod arena's ring read from its arena.json (with config/patches.toml)
@@ -607,6 +608,7 @@ namespace
         installVendettaCageSounds(runtime);
         installVendettaSceneSizes(runtime);
         installVendettaDefence(runtime);
+        installVendettaMovement(runtime);
         installVendettaMenuSounds(runtime);
         installVendettaMatchSpeed(runtime);
         installVendettaRing(runtime);
