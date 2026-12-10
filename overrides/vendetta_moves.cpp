@@ -1618,7 +1618,7 @@ namespace vendetta_moves
                         p[15] = static_cast<uint32_t>(firstEyes) + eyeIndex.at(&a) + 1u;
                     else if (eyeIndex.count(&a))
                         p[17] &= ~48u;
-                    packBits(p, kPlayBits, guest(timing + (m[28] + k) * timingStride), timingStride);
+                    packBits(p, kPlayBits, guest(timing + (m[28] + static_cast<uint32_t>(k)) * timingStride), timingStride);
                     if (log)
                     {
                         std::cerr << "[moves] " << part->name << " " << a.role << " clip " << m[28] + k << " playback:";

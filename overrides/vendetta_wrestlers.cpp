@@ -17,6 +17,7 @@
 #include "vendetta_wrestlers.h"
 
 #include "ps2_runtime.h"
+#include "ps2_runtime_macros.h"
 #include "vendetta_mods.h"
 #include "vendetta_pictures.h"
 #include "vendetta_store.h"
