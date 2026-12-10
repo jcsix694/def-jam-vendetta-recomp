@@ -17,14 +17,18 @@
 //   FUN_00132158(fighter, clip, flags) are known by their return addresses, and the clip is changed there:
 //     0x123380  out: the routine's step +0x44 = 1 through the ropes (I101 / I104 / I107 / I121), = 2 the step on from
 //               it (+ 1 stays on the apron, + 2 down to the floor)
+//     0x1231DC  out from the apron: the step down (I120, every wrestler's)
 //     0x123508  in from the apron (I114 / I115 / I117 / I118 / I116 / I119)
 //     0x12358C  in from the floor, the climb up (I111 / I124)
 //     0x123634  ... over the ropes (+ 2, a heavy wrestler's - 1: I110)
 //     0x123650  ... the short one that stops on the apron (+ 1)
-// A row the wrestler doesn't have plays as the game picks it; when the game would take it as a step from a set's clip
-// (down to the floor after through the ropes, over the ropes after the climb), the game's own pick from the ring flags.
-// A mod's set plays at any health (the game's athletic sets turn plain at half health; a row naming one of those keeps
-// that rule).
+// Two rows: "ring out" (through the ropes, stays on the apron, down to the floor, the step down) and "ring in" (the climb
+// up, stops on the apron, over the ropes, in from the apron), so the clips the game plays one after the other (the
+// second chosen at the first's end, by whether triangle is still held) always come from the same set or the same game
+// set. A row the wrestler doesn't have plays as the game picks it. A mod's set plays at any health unless its
+// movement.json says "above half health only" (as the game's athletic sets, which turn plain at half health; a row naming
+// one of those keeps that rule): then at or below half health the way out through the ropes and the step in from the
+// apron are the normal style's clips, the other steps the set's.
 //
 // Nothing else in the game compares a fighter's clip with these families' numbers, so a mod's set is new clips (2003
 // and up, added each match in the order of its parts: vendetta_moves.h).
@@ -54,12 +58,12 @@ namespace vendetta_movement
         constexpr uint32_t kHitFlags = 0x5A4u, kPlace = 0x5ACu, kApronRun = 0x5B2u;
 
         // the ring routines' calls of the clip starter, by return address
-        constexpr uint32_t kAtOut = 0x123380u, kAtFromApron = 0x123508u, kAtClimb = 0x12358Cu, kAtOver = 0x123634u,
-                           kAtShort = 0x123650u;
+        constexpr uint32_t kAtOut = 0x123380u, kAtStepDown = 0x1231DCu, kAtFromApron = 0x123508u, kAtClimb = 0x12358Cu,
+                           kAtOver = 0x123634u, kAtShort = 0x123650u;
 
         // the game's ring sets' clips
         constexpr uint32_t kOutNormal = 0x27E5u, kOutAthletic = 0x27E8u, kOutHeavy = 0x27EBu, kOutWoman = 0x27F9u;
-        constexpr uint32_t kClimbNormal = 0x27EFu, kClimbWoman = 0x27FCu;
+        constexpr uint32_t kClimbNormal = 0x27EFu, kClimbWoman = 0x27FCu, kStepDown = 0x27F8u;
         constexpr uint32_t kInApron[] = {0x27F2u, 0x27F3u, 0x27F5u, 0x27F6u, 0x27F4u, 0x27F7u}; // normal, A, B, C, heavy, woman
 
         // a ring row: the game's set (its word's place in the row's words) or a set's first clip
@@ -67,6 +71,8 @@ namespace vendetta_movement
         {
             int word = -1;
             int clip = -1;
+            bool half = false; // a set's "above half health only": below half health the normal style's clips for the
+                               // steps the game checks health at (out through the ropes, in from the apron)
             bool any() const { return word >= 0 || clip >= 0; }
         };
 
@@ -74,7 +80,7 @@ namespace vendetta_movement
         struct Rows
         {
             int stance = -1, walk = -1, runStart = -1, runLoop = -1, runStop = -1, block = -1, hits = -1, dodge = -1, pin = -1;
-            Ring through, down, climb, over, fromApron;
+            Ring out, in; // "ring out" (normal, athletic, heavy, woman), "ring in" (normal, athletic A / B / C, heavy, woman)
         };
 
         PS2Runtime::RecompiledFunction g_picker = nullptr, g_play = nullptr;
@@ -100,21 +106,6 @@ namespace vendetta_movement
             return most * 0.5f < health;
         }
 
-        // the ring set the game itself picks for a fighter from the record's ring flags (+0x8BC, a halfword: the women's
-        // over heavy over athletic, FUN_00123170 / FUN_001233e8), as the rows' words: for a row left to the game whose
-        // clip the game would take as a step from a set's (the game adds to the clip playing)
-        constexpr uint32_t kRingFlags = 0x8BCu;
-        int gameOutWord(uint8_t *rdram, uint32_t fighter) // normal, athletic, heavy, woman
-        {
-            const uint32_t f = Ps2FastRead16(rdram, fighter + kRingFlags);
-            return (f & 0x80u) ? 3 : (f & 0x10u) ? 2 : (f & 0x68u) ? 1 : 0;
-        }
-        int gameOverWord(uint8_t *rdram, uint32_t fighter) // normal, heavy, woman
-        {
-            const uint32_t f = Ps2FastRead16(rdram, fighter + kRingFlags);
-            return (f & 0x80u) ? 2 : (f & 0x10u) ? 1 : 0;
-        }
-
         // "ring out" rows' words: normal, athletic, heavy, woman
         uint32_t outClip(int word, bool fit)
         {
@@ -127,58 +118,66 @@ namespace vendetta_movement
             }
         }
 
-        // the row's clip for one of the ring routines' calls, or -1
+        // the row's clip for one of the ring routines' calls, or -1. A set's parts are its first clip and on: "ring out"
+        // through the ropes, stays on the apron, down to the floor, the step down; "ring in" the climb up, stops on the
+        // apron, over the ropes, in from the apron
         int ringClip(uint8_t *rdram, uint32_t fighter, const Rows &r, uint32_t at, uint32_t asked)
         {
             switch (at)
             {
             case kAtOut:
             {
+                if (!r.out.any())
+                    return -1;
                 const uint32_t step = Ps2FastRead32(rdram, fighter + kStep);
-                if (step == 1u && r.through.any())
-                    return r.through.clip >= 0 ? r.through.clip : static_cast<int>(outClip(r.through.word, healthy(rdram, fighter)));
-                // the step on: the row's, or (through the ropes a set's) the game's own from the ring flags
-                if (step == 2u && (r.down.any() || r.through.clip >= 0))
+                int k = 0; // through the ropes
+                if (step == 2u)
                 {
-                    const int k = static_cast<int>(asked - Ps2FastRead32(rdram, fighter + kClip)); // 1 the apron, 2 the floor
+                    k = static_cast<int>(asked - Ps2FastRead32(rdram, fighter + kClip)); // 1 the apron, 2 the floor
                     if (k != 1 && k != 2)
                         return -1;
-                    if (r.down.clip >= 0)
-                        return r.down.clip + k - 1;
-                    const int word = r.down.word >= 0 ? r.down.word : gameOutWord(rdram, fighter);
-                    return static_cast<int>(outClip(word, healthy(rdram, fighter))) + k;
                 }
-                return -1;
+                else if (step != 1u)
+                    return -1;
+                if (r.out.clip >= 0)
+                {
+                    // a set kept above half health: the normal way out below it; on its second step the set's own only
+                    // if its first played (else the game's own step from the normal clip it asks after)
+                    if (k == 0)
+                        return r.out.half && !healthy(rdram, fighter) ? static_cast<int>(kOutNormal) : r.out.clip;
+                    return Ps2FastRead32(rdram, fighter + kClip) == static_cast<uint32_t>(r.out.clip) ? r.out.clip + k : -1;
+                }
+                return static_cast<int>(outClip(r.out.word, healthy(rdram, fighter))) + k;
+            }
+            case kAtStepDown:
+                if (!r.out.any())
+                    return -1;
+                return r.out.clip >= 0 ? r.out.clip + 3 : static_cast<int>(kStepDown);
+            case kAtClimb:
+            case kAtShort:
+            case kAtOver:
+            {
+                if (!r.in.any())
+                    return -1;
+                const int k = at == kAtClimb ? 0 : at == kAtShort ? 1 : 2;
+                if (r.in.clip >= 0)
+                    return r.in.clip + k;
+                // the game's: normal and athletic the climb I111, I112, I113; heavy I111, I112, I110; woman I124, I125, I126
+                if (r.in.word == 5)
+                    return static_cast<int>(kClimbWoman) + k;
+                if (r.in.word == 4 && k == 2)
+                    return static_cast<int>(kClimbNormal) - 1;
+                return static_cast<int>(kClimbNormal) + k;
             }
             case kAtFromApron:
-                if (!r.fromApron.any())
+                if (!r.in.any())
                     return -1;
-                if (r.fromApron.clip >= 0)
-                    return r.fromApron.clip;
+                if (r.in.clip >= 0)
+                    return r.in.half && !healthy(rdram, fighter) ? static_cast<int>(kInApron[0]) : r.in.clip + 3;
                 // normal, athletic A / B / C (above half health), heavy, woman
-                if (r.fromApron.word >= 1 && r.fromApron.word <= 3 && !healthy(rdram, fighter))
+                if (r.in.word >= 1 && r.in.word <= 3 && !healthy(rdram, fighter))
                     return static_cast<int>(kInApron[0]);
-                return static_cast<int>(kInApron[r.fromApron.word]);
-            case kAtClimb:
-                if (!r.climb.any())
-                    return -1;
-                return r.climb.clip >= 0 ? r.climb.clip : static_cast<int>(r.climb.word == 1 ? kClimbWoman : kClimbNormal);
-            case kAtOver:
-            case kAtShort:
-            {
-                // the row's, or (the climb a set's) the game's own from the ring flags
-                if (!r.over.any() && r.climb.clip < 0)
-                    return -1;
-                const bool over = at == kAtOver;
-                if (r.over.clip >= 0)
-                    return r.over.clip + (over ? 1 : 0); // its parts: stops on the apron, over the ropes
-                // normal, heavy, woman: over I113 / I110 / I126, the short one I112 / I112 / I125
-                const int word = r.over.word >= 0 ? r.over.word : gameOverWord(rdram, fighter);
-                const uint32_t climb = word == 2 ? kClimbWoman : kClimbNormal;
-                if (word == 1)
-                    return static_cast<int>(over ? kClimbNormal - 1u : kClimbNormal + 1u);
-                return static_cast<int>(climb + (over ? 2u : 1u));
-            }
+                return static_cast<int>(kInApron[r.in.word]);
             default:
                 return -1;
             }
@@ -228,7 +227,8 @@ namespace vendetta_movement
         void play(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t at = getRegU32(ctx, 31);
-            if (!g_rows.empty() && (at == kAtOut || at == kAtFromApron || at == kAtClimb || at == kAtOver || at == kAtShort))
+            if (!g_rows.empty() && (at == kAtOut || at == kAtStepDown || at == kAtFromApron || at == kAtClimb || at == kAtOver ||
+                                    at == kAtShort))
             {
                 const uint32_t fighter = getRegU32(ctx, 4);
                 if (const Rows *r = rowsOf(rdram, fighter))
@@ -281,9 +281,10 @@ namespace vendetta_movement
             for (const auto &[row, pick] : m->rows)
             {
                 int first = -1;
+                bool half = false;
                 if (!pick.set.empty())
                 {
-                    first = vendetta_moves::setClip(pick.set);
+                    first = vendetta_moves::setClip(pick.set, nullptr, &half);
                     if (first < 0)
                     {
                         std::cerr << "[movement] " << m->modName << ": " << m->wrestler << ": \"" << row << "\": " << pick.set
@@ -316,31 +317,25 @@ namespace vendetta_movement
                 {
                     Ring ring;
                     ring.clip = first;
+                    ring.half = first >= 0 && half;
                     if (first < 0)
                         ring.word = wordIndex(row, pick.word);
-                    if (row == "ring out: through the ropes")
-                        r.through = ring;
-                    else if (row == "ring out: down to the floor")
-                        r.down = ring;
-                    else if (row == "ring in: climb up from the floor")
-                        r.climb = ring;
-                    else if (row == "ring in: over the ropes")
-                        r.over = ring;
-                    else if (row == "ring in: from the apron")
-                        r.fromApron = ring;
+                    if (row == "ring out")
+                        r.out = ring;
+                    else if (row == "ring in")
+                        r.in = ring;
                 }
             }
             g_rows[record] = r;
             if (g_log)
             {
                 const auto ring = [](const Ring &g) {
-                    return g.clip >= 0 ? "clip " + std::to_string(g.clip) : g.word >= 0 ? "word " + std::to_string(g.word) : std::string("game");
+                    return g.clip >= 0 ? "clip " + std::to_string(g.clip) + (g.half ? " above half health only" : "") : g.word >= 0 ? "word " + std::to_string(g.word) : std::string("game");
                 };
                 std::cerr << "[movement] record " << record << " (" << m->wrestler << "): stance " << r.stance << ", walk "
                           << r.walk << ", run " << r.runStart << "/" << r.runLoop << "/" << r.runStop << ", block " << r.block
-                          << ", hits " << r.hits << ", dodge " << r.dodge << ", pin " << r.pin << "; out " << ring(r.through)
-                          << " / " << ring(r.down) << ", in " << ring(r.climb) << " / " << ring(r.over) << " / "
-                          << ring(r.fromApron) << " (-1, game: the game's pick)" << std::endl;
+                          << ", hits " << r.hits << ", dodge " << r.dodge << ", pin " << r.pin << "; ring out " << ring(r.out)
+                          << ", ring in " << ring(r.in) << " (-1, game: the game's pick)" << std::endl;
             }
         }
     }
@@ -354,17 +349,12 @@ namespace vendetta_movement
     bool ringOutToApron(uint8_t *rdram, uint32_t fighter, uint32_t &through, uint32_t &apron)
     {
         const Rows *r = rowsOf(rdram, fighter);
-        if (!r || (!r->through.any() && !r->down.any()))
+        if (!r || !r->out.any())
             return false;
-        // a row it doesn't have: as the game's flags give it (athletic as normal), as the cage's door takes it
-        const uint16_t flags = Ps2FastRead16(rdram, fighter + 0x8BCu);
-        const uint32_t own = (flags & 0x80u) ? kOutWoman : (flags & 0x10u) ? kOutHeavy : kOutNormal;
-        through = r->through.clip >= 0  ? static_cast<uint32_t>(r->through.clip)
-                  : r->through.any() ? outClip(r->through.word == 1 ? 0 : r->through.word, false)
-                                      : own;
-        apron = r->down.clip >= 0  ? static_cast<uint32_t>(r->down.clip)
-                : r->down.any() ? outClip(r->down.word == 1 ? 0 : r->down.word, false) + 1u
-                                : own + 1u;
+        // the game's athletic set as the normal one, as the cage's door takes it
+        through = r->out.clip >= 0 ? (r->out.half && !healthy(rdram, fighter) ? kOutNormal : static_cast<uint32_t>(r->out.clip))
+                                   : outClip(r->out.word == 1 ? 0 : r->out.word, false);
+        apron = through + 1u;
         return true;
     }
 }

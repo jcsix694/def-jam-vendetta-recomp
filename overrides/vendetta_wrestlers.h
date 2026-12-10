@@ -129,8 +129,7 @@ namespace vendetta_wrestlers
     const ModelFile *modelFile(uint32_t record);
 
     // A wrestler's own movement (wrestler.json's "movement", an attire's own file first, as the other parts): for each
-    // row ("stance", "walking", "run", "block", "dodge", "pin", "ring out: through the ropes", "ring out: down to the
-    // floor", "ring in: climb up from the floor", "ring in: over the ropes", "ring in: from the apron") the game's style
+    // row ("stance", "walking", "run", "block", "dodge", "pin", "ring out", "ring in") the game's style
     // (a number), the game's set by its word ("normal", "athletic", "heavy", "woman", ...) or a mod's movement set by
     // its name (vendetta_moves.h). A row left out plays as the fight values ("fight") say, as the game does.
     struct MovementPick

@@ -439,7 +439,7 @@ namespace vendetta_wrestlers
                 if (row == movementRows().end())
                 {
                     problems.push_back("\"" + key + "\" isn't one of the rows (\"stance\", \"walking\", \"run\", \"block\", "
-                                       "\"dodge\", \"pin\", \"ring out: ...\", \"ring in: ...\")");
+                                       "\"dodge\", \"pin\", \"ring out\", \"ring in\")");
                     continue;
                 }
                 MovementPick pick;
@@ -2823,12 +2823,11 @@ namespace vendetta_wrestlers
     const std::vector<MovementRow> &movementRows()
     {
         static const std::vector<MovementRow> rows = {
-            {"stance", 9, {}}, {"walking", 9, {}}, {"run", 3, {}}, {"block", 5, {}}, {"dodge", 5, {}}, {"pin", 2, {}},
-            {"ring out: through the ropes", -1, {"normal", "athletic", "heavy", "woman"}},
-            {"ring out: down to the floor", -1, {"normal", "athletic", "heavy", "woman"}},
-            {"ring in: climb up from the floor", -1, {"normal", "woman"}},
-            {"ring in: over the ropes", -1, {"normal", "heavy", "woman"}},
-            {"ring in: from the apron", -1, {"normal", "athletic A", "athletic B", "athletic C", "heavy", "woman"}}};
+            // the run's 3 is left out: its clips are one of the two runs along the apron every wrestler plays there
+            // (FUN_00102008 on the apron: 0x2747 or 0x2748 by +0x5B2 0x4)
+            {"stance", 9, {}}, {"walking", 9, {}}, {"run", 2, {}}, {"block", 5, {}}, {"dodge", 5, {}}, {"pin", 2, {}},
+            {"ring out", -1, {"normal", "athletic", "heavy", "woman"}},
+            {"ring in", -1, {"normal", "athletic A", "athletic B", "athletic C", "heavy", "woman"}}};
         return rows;
     }
 

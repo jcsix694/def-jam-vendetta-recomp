@@ -75,12 +75,13 @@ namespace vendetta_moves
     //   loadSets()         the named sets read, as many as `clipRoom` holds
     //   setClipsToAdd()    their parts, each set's in its type's order ("<set name>: <part>")
     //   setClipNumbered()  each one's clip id as it is added
-    //   setClip()          after apply(): the first clip of the set a name gives (its type in `type`), -1 if it isn't in
+    //   setClip()          after apply(): the first clip of the set a name gives (its type in `type`, a ring set's
+    //                      "above half health only" in `aboveHalfHealth`), -1 if it isn't in
     std::string setType(const std::string &name);
     void loadSets(const std::set<std::string> &names, uint32_t clipRoom);
     std::vector<ClipToAdd> setClipsToAdd();
     void setClipNumbered(size_t which, uint32_t clipId);
-    int setClip(const std::string &name, std::string *type = nullptr);
+    int setClip(const std::string &name, std::string *type = nullptr, bool *aboveHalfHealth = nullptr);
 
     // A clip our own code plays (not a move's): its playback record plain, as a new move's animation without settings
     // (no camera, no eyes), looping or not, at a speed (100 = its own), with up to four windows {from frame, to frame,

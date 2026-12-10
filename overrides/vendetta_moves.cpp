@@ -283,11 +283,8 @@ namespace vendetta_moves
                 for (const char *part : {"going down", "the hold", "kicked out", "the 3 count", "broken up"})
                     pin.push_back(std::string(who) + ": " + part);
             add("pin", pin);
-            add("ring out: through the ropes", {"through the ropes"});
-            add("ring out: down to the floor", {"stays on the apron", "down to the floor"});
-            add("ring in: climb up from the floor", {"climb up"});
-            add("ring in: over the ropes", {"stops on the apron", "over the ropes"});
-            add("ring in: from the apron", {"in from the apron"});
+            add("ring out", {"through the ropes", "stays on the apron", "down to the floor", "step down from the apron"});
+            add("ring in", {"climb up", "stops on the apron", "over the ropes", "in from the apron"});
         }
 
         const Type *setTypeNamed(const std::string &name)
@@ -324,6 +321,7 @@ namespace vendetta_moves
             std::array<uint32_t, 31> record{};
             std::vector<Animation> animations;
             std::unique_ptr<Move> stage, next; // field 29 / field 30
+            bool aboveHalfHealth = false;      // a ring out / ring in set's "above half health only"
         };
 
         // Reads one move folder; problems go to `problems` (a non-empty list = the move is not used).
@@ -401,9 +399,19 @@ namespace vendetta_moves
                     allowed.insert("switches");
                 if (has(29))
                     allowed.insert("then");
+                if (m_set && (t->name == "ring out" || t->name == "ring in"))
+                    allowed.insert("above half health only");
                 for (const auto &[key, value] : j.members)
                     if (!allowed.count(key))
                         fail("\"" + key + "\" is not a key a " + t->name + " has");
+
+                if (const Json *half = j.find("above half health only"); half && allowed.count("above half health only"))
+                {
+                    if (half->type != Json::Type::Bool)
+                        fail("\"above half health only\" should be true or false");
+                    else
+                        mv->aboveHalfHealth = half->boolean;
+                }
 
                 if (const Json *name = j.find("name"); name && name->isString())
                     mv->name = name->text;
@@ -2162,7 +2170,7 @@ namespace vendetta_moves
             g_setFlat[which].clip = clipId;
     }
 
-    int setClip(const std::string &name, std::string *type)
+    int setClip(const std::string &name, std::string *type, bool *aboveHalfHealth)
     {
         const std::string want = upper(name);
         for (const MatchSet &m : g_sets)
@@ -2173,6 +2181,8 @@ namespace vendetta_moves
                     return -1;
                 if (type)
                     *type = m.set->type;
+                if (aboveHalfHealth)
+                    *aboveHalfHealth = m.set->aboveHalfHealth;
                 return static_cast<int>(first->second);
             }
         return -1;

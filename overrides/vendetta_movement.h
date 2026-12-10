@@ -21,8 +21,8 @@ namespace vendetta_movement
     int stanceClip(uint8_t *rdram, uint32_t fighter);
 
     // The fighter's own way out through the ropes onto the apron, for a way out the game doesn't pick itself (the cage's
-    // door): its "ring out: through the ropes" and "ring out: down to the floor"'s step onto the apron (the game's
-    // athletic sets as the normal one). False: the fighter has neither row of its own.
+    // door): its "ring out" row's through the ropes and stays on the apron (the game's athletic set as the normal one).
+    // False: the fighter has no "ring out" of its own.
     bool ringOutToApron(uint8_t *rdram, uint32_t fighter, uint32_t &through, uint32_t &apron);
 }
 

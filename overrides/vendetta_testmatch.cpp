@@ -29,7 +29,9 @@
 // "record" = a character record (0-62, or a record a mod adds), "attire" = added to it (the menus give the grid slot's
 // first record + the attire); "control" = human / cpu / dummy (a computer player that never presses anything: no
 // attacks, blocks or reversals); "level" = the computer's skill 0-2; "arena" = the stage as Choose Stage numbers them:
-// 0-11 the game's, 12 on the mods' new arenas in load order (one past the last: stage 0).
+// 0-11 the game's, 12 on the mods' new arenas in load order (one past the last: stage 0). "keep health": each fighter's
+// true (held full), false, or a number from 0 to 1 (held at that share of full: a wrestler kept hurt, e.g. 0.4 for the
+// clips the game plays only at or below half health).
 //
 // How (the game's own way in, nothing of the menus touched):
 // - The front end FUN_0013fa98 runs one screen routine a picture by the screen number 0x29E46C (block 0x29E468 + 4).
@@ -45,7 +47,7 @@
 //   throws the planned slot first; a hard strike (action 9, it reads the plan). Standing strikes (8), running strikes
 //   (13) and taunts (15) pick from a list (FUN_00112f90(brain, list, flags)): answered with the slot when the list
 //   holds it. A dummy's brain is not run: its outputs (+0x1C, +0x20, +0x30, +0x34) stay 0.
-// - After the match logic (FUN_0011a600, once a picture): health kept full (+0x3A8 = +0x3B0 = +0x3AC), the thrower's
+// - After the match logic (FUN_0011a600, once a picture): health kept full (+0x3A8 = +0x3B0 = +0x3AC, or its share), the thrower's
 //   momentum kept under the Blazin' line (a Blazin' slot: full); at the end (phases 7-10) no results screen and no
 //   GAME OVER menu, REMATCH chosen (0x22FDE9 |= 2 | 8): phase 10 then runs the match init FUN_00119d70 again with the
 //   rematch count 0x22FDFC + 1, the same wrestlers, arena and moves, no reload.
@@ -104,6 +106,7 @@ namespace vendetta_testmatch
         Control control = Control::Cpu;
         int level = 1;
         bool keepHealth = false;
+        float healthShare = 1.0f; // "keep health" as a number: held at that share of full (a hurt wrestler's clips)
     };
 
     struct Setup
@@ -239,7 +242,14 @@ namespace vendetta_testmatch
             const auto *control = f.find("control");
             const std::string c = control && control->isString() ? control->text : "cpu";
             o.control = c == "human" ? Control::Human : c == "dummy" ? Control::Dummy : Control::Cpu;
-            o.keepHealth = keep && keep->isArray() && i < keep->items.size() && flag(&keep->items[i], false);
+            const auto *kept = keep && keep->isArray() && i < keep->items.size() ? &keep->items[i] : nullptr;
+            if (kept && kept->type == vendetta_mods::Json::Type::Number)
+            {
+                o.keepHealth = true;
+                o.healthShare = std::clamp(static_cast<float>(kept->number), 0.01f, 1.0f);
+            }
+            else
+                o.keepHealth = kept && flag(kept, false);
         }
         if (const auto *repeat = json.find("repeat"); repeat && repeat->isObject())
         {
@@ -520,7 +530,7 @@ namespace vendetta_testmatch
             const uint32_t f = kFighters + kFighterSize * p;
             if (g_setup.fighters[p].keepHealth)
             {
-                const float full = readF(rdram, f + 0x3AC);
+                const float full = readF(rdram, f + 0x3AC) * g_setup.fighters[p].healthShare;
                 writeF(rdram, f + 0x3B0, full);
                 writeF(rdram, f + 0x3A8, full);
             }
