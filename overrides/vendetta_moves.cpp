@@ -332,7 +332,7 @@ namespace vendetta_moves
                 if (t->name == "ground strike")
                     allowed.insert("from");
                 if (t->name == "aerial" || t->name == "taunt" || t->name == "grapple across the ropes" ||
-                    t->name == "ground grapple" || t->name == "ground strike")
+                    t->name == "ground grapple" || t->name == "ground strike" || t->name == "hard strike")
                     allowed.insert("also fits");
                 if (t->name == "corner move")
                     allowed.insert("lead-in");
@@ -726,6 +726,8 @@ namespace vendetta_moves
                 else if (type == "ground strike")
                     for (const auto &[w, f19] : kGroundStrikeF19)
                         words.push_back(w);
+                else if (type == "hard strike")
+                    words = {"strike at a runner"}; // slot 59 too, as the game's movesets use some hard strikes
                 if (type != "ground grapple")
                     wordOf(e, words, "\"also fits\"");
                 else if (!e.isObject())
