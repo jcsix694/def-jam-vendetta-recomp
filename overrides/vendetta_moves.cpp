@@ -331,6 +331,9 @@ namespace vendetta_moves
                     allowed.insert("position");
                 if (t->name == "ground strike")
                     allowed.insert("from");
+                if (t->name == "aerial" || t->name == "taunt" || t->name == "grapple across the ropes" ||
+                    t->name == "ground grapple" || t->name == "ground strike")
+                    allowed.insert("also fits");
                 if (t->name == "corner move")
                     allowed.insert("lead-in");
                 if (has(7))
@@ -430,6 +433,16 @@ namespace vendetta_moves
                         text(*p, "at", {"head", "feet"});
                         text(*p, "opponent", {"face up", "face down", "sitting", "on all fours"});
                     }
+                // the other situations the move starts in, each as the type's own key holds one; which slots a move may
+                // go in is the mod kit's to say, the move's numbers come from the main key alone
+                if (const Json *also = j.find("also fits"); also && allowed.count("also fits"))
+                {
+                    if (!also->isArray())
+                        fail("\"also fits\" should be a list of the move's other situations");
+                    else
+                        for (const Json &e : also->items)
+                            alsoFits(t->name, e);
+                }
                 if (has(7))
                 {
                     const Json *cp = j.find("contact points");
@@ -697,6 +710,31 @@ namespace vendetta_moves
                     return 0;
                 }
                 return wordOf(*v, words, at(in, key));
+            }
+
+            // one entry of "also fits": a situation in the words of the type's own key
+            void alsoFits(const std::string &type, const Json &e)
+            {
+                std::vector<std::string> words;
+                if (type == "aerial")
+                    for (const auto &[w, f21] : kAerialF21)
+                        words.push_back(w);
+                else if (type == "taunt")
+                    words.assign(kTauntKinds.begin(), kTauntKinds.end());
+                else if (type == "grapple across the ropes")
+                    words = {"opponent", "attacker"};
+                else if (type == "ground strike")
+                    for (const auto &[w, f19] : kGroundStrikeF19)
+                        words.push_back(w);
+                if (type != "ground grapple")
+                    wordOf(e, words, "\"also fits\"");
+                else if (!e.isObject())
+                    fail("\"also fits\" should hold positions: { \"at\": ..., \"opponent\": ... }");
+                else
+                {
+                    text(e, "at", {"head", "feet"});
+                    text(e, "opponent", {"face up", "face down", "sitting", "on all fours"});
+                }
             }
 
             std::string text(const Json &j, const std::string &key, std::initializer_list<const char *> words)
