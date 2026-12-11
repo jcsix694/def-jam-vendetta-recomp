@@ -10,8 +10,8 @@ namespace vendetta_camera
     enum Style : int
     {
         kVendetta = 0, // "vendetta": the game's own
-        kNoMercy = 1,  // "nomercy": in the style of WWF No Mercy
-        kWk2 = 2,      // "wk2": in the style of Wrestle Kingdom 2
+        kNoMercy = 1,  // "nomercy": WWF No Mercy's wide camera (its Camera Off), ported from its code
+        kWk2 = 2,      // "wk2": in the style of Wrestle Kingdom 2 (No Mercy's wide camera from a corner)
         kStyles = 3,
     };
 

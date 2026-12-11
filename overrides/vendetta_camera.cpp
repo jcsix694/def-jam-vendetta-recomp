@@ -27,15 +27,14 @@
 // 0), so they are never turned.
 //
 // "vendetta" (the default) keeps the game's own function, except in a cage match while a team member who has gone over
-// the top waits outside (out of play): then this file's port with the game's own settings, which leaves that one out
-// of the fighters followed (every style does). The other styles run this file's port of it with their own
-// settings: their own tilt and closeness, and which way the camera faces the ring - from the front as the game's own,
-// or from a corner (the ring a diamond). None of them goes round the fighters (only the scripted close-ups of moves
-// do, and those stay the game's): the camera slides with the action, facing the same way all match. The work is done
-// in a frame turned to the camera's direction (the fighters turned in, the result turned back), so the game's own
-// steps, its arena limits included, hold for any direction. VENDETTA_CAMERA_VERIFY=1 runs the
-// port with the game's own settings next to the original and reports the largest difference (the game keeps the
-// original's result). Scripted cameras (intros, DEMO scenes, camera modes 1-5 and 99) stay the game's.
+// the top waits outside (out of play), the arena's outside walls are moved, or a cell match's fighters are on different
+// levels: then this file's port with the game's own settings, which leaves that one out of the fighters followed (every
+// style does). VENDETTA_CAMERA_VERIFY=1 runs the port with the game's own settings next to the original and reports the
+// largest difference (the game keeps the original's result).
+// "nomercy" and "wk2" are WWF No Mercy's own wide camera (its Camera Off; the section "WWF No Mercy's camera" below),
+// "nomercy" from the front, "wk2" from a corner of the ring (the ring a diamond on screen), the work done in a frame
+// turned to that direction (the fighters turned in, the result turned back). Neither goes round the fighters: the
+// scripted close-ups of moves stay the game's, and every scripted camera (intros, DEMO scenes, camera modes 1-5 and 99).
 //
 // The style can change while the game runs: the pause menu's CAMERA row (vendetta_pause.cpp) chooses one when the pause
 // closes, and writes it into settings.toml's [graphics] camera line (only that line's value changes), the line the
@@ -44,7 +43,7 @@
 // is: a style chosen in the pause menu then lasts for that run only.
 //
 // Hell in a Cell with the fighters followed on different levels (one on the cell's roof or high on its wall, another
-// below: their points kSplitHeight or more apart in height): every style runs the port, the tilt is the style's level
+// below: their points kSplitHeight or more apart in height): the game's style runs the port, the tilt is the style's level
 // one (the game's 12 degrees: from higher up the roof hides the strip behind the cell, from this low one there is seen
 // through the ring's ropes), the aim lower in the box (kSplitAim) and the range from its
 // farther corner with room (kSplitRoom): the camera looks across at both and frames them whole, the one up high not
@@ -160,18 +159,11 @@ namespace vendetta_camera
     /// A point turned about the vertical by an angle (sin, cos): into the camera's frame with -angle, back with +angle.
     V3 turned(V3 v, float sinA, float cosA) { return {v.x * cosA + v.z * sinA, v.y, -v.x * sinA + v.z * cosA}; }
 
-    /// The port of FUN_001039e0 with a rig's numbers (the comment at the top, step by step).
-    void fightCamera(uint8_t *rdram, const Rig &rig)
+    /// The fighters the fight camera follows (FUN_001039e0's step 1; a cage match's team member waiting outside, out of
+    /// play, never). As the game's: a fighter followed once in a 3- or 4-fighter match is marked (+0x5B4 bit 15).
+    void followedFighters(uint8_t *rdram, bool followed[4])
     {
-        const float facing = rig.facing / 180.0f * kPi;
-        const float faceSin = std::sin(facing), faceCos = std::cos(facing);
-        const auto toFrame = [&](V3 v) { return rig.facing == 0.0f ? v : turned(v, -faceSin, faceCos); };
-        const auto toWorld = [&](V3 v) { return rig.facing == 0.0f ? v : turned(v, faceSin, faceCos); };
-        const uint16_t flags = Ps2FastRead16(rdram, kFlags);
-        const bool eased = (flags & 7u) == 0u;
         const uint8_t kind = Ps2FastRead8(rdram, kMatchKind);
-
-        // 1. the fighters followed (a cage match's team member waiting outside, out of play, never)
         int stillIn = 0;
         for (uint32_t i = 0; i < 4u; ++i)
         {
@@ -180,7 +172,6 @@ namespace vendetta_camera
                 !vendetta_cage::waitingOutside(rdram, f))
                 ++stillIn;
         }
-        bool followed[4] = {};
         for (uint32_t i = 0; i < 4u; ++i)
         {
             const uint32_t f = kFighters + i * kFighterStride;
@@ -203,6 +194,22 @@ namespace vendetta_camera
             else if (!out)
                 followed[i] = true;
         }
+    }
+
+    /// The port of FUN_001039e0 with a rig's numbers (the comment at the top, step by step).
+    void fightCamera(uint8_t *rdram, const Rig &rig)
+    {
+        const float facing = rig.facing / 180.0f * kPi;
+        const float faceSin = std::sin(facing), faceCos = std::cos(facing);
+        const auto toFrame = [&](V3 v) { return rig.facing == 0.0f ? v : turned(v, -faceSin, faceCos); };
+        const auto toWorld = [&](V3 v) { return rig.facing == 0.0f ? v : turned(v, faceSin, faceCos); };
+        const uint16_t flags = Ps2FastRead16(rdram, kFlags);
+        const bool eased = (flags & 7u) == 0u;
+        const uint8_t kind = Ps2FastRead8(rdram, kMatchKind);
+
+        // 1. the fighters followed
+        bool followed[4] = {};
+        followedFighters(rdram, followed);
 
         // 2. their box (and 3. who is near the ropes)
         V3 lo{1000.0f, 1000.0f, 1000.0f};
@@ -449,6 +456,222 @@ namespace vendetta_camera
 
     void followFile(uint8_t *rdram);
 
+    // --- WWF No Mercy's camera (the styles "nomercy" and "wk2") ---
+    //
+    // A port of WWF No Mercy's (N64, USA v1.0) wide camera FUN_800e3df0, read from its code: the camera of its Options
+    // and pause menus' Camera Off (and of its matches of 3 or more). The game's own close-ups of moves play as they
+    // always do. The work is done in No Mercy's own units, in a frame with z towards the camera (Vendetta's +z), turned
+    // to the style's direction for "wk2" (from a corner). The sizes: No Mercy's mat is 90 high and a standing pelvis 98
+    // above the feet, Vendetta's 10.5 and 11.71 (x 0.117), but its ring's posts are at +-230 where Vendetta's mat ends
+    // at +-40.25 (x 0.175): Vendetta's ring is about 1.5 times wider for its wrestlers. So the camera's heights and
+    // distances and the gaps between the wrestlers are sized by the wrestlers (kUnit: the wrestlers framed as No Mercy
+    // frames them), and its test of where they are in the ring (its back part: -280) by the ring (place(): at the same
+    // place of Vendetta's ring). No Mercy runs 30 pictures a second and Vendetta 60: each of its 10% steps is
+    // 1 - 0.9^0.5 here.
+    //   The point followed: each wrestler's pelvis (Vendetta's hips, fighter +0x15C). The box round every followed
+    //   pelvis (x, z), their average height; the zoom max(width x 1.4, depth) x 0.01, eased 10%; 9 or more with the box
+    //   not in the ring's back part: the whole ring (zoom 14, the target (0, 150, 0)). The eye: x the box's, height
+    //   300 + zoom x 40 (from the floor), z the box's + 400 + zoom x 100. The goal held while the eye moves under 80 and
+    //   the target under 40; the target's height the average - zoom x 10, held while within 40. Each of the six numbers
+    //   eased 10% a picture, straight there once that step is under 0.1 (FUN_800e3cf0).
+    // Vendetta's own: the camera cut straight to its goal on the game's cut (bits 0-2 of 0x22B484); after the game's
+    // own cameras (a move's close-up) it carries on from where that one left the camera; the view 33 degrees tall (No
+    // Mercy's guPerspective; the game's is 30, put back before each match picture, so its own cameras keep theirs).
+    // A cage or Hell in a Cell (No Mercy's cage is climbed, never stood on): the eye lifted by how far the lowest
+    // followed wrestler stands above the mat, and the height between them counts as the box's width, so the camera
+    // rises with a match on the cell's roof.
+    namespace nomercy
+    {
+        constexpr float kUnit = 90.0f / 10.5f;           // No Mercy's units in one of Vendetta's, by the wrestlers' size
+        constexpr float kRingUnit = 230.0f / 40.25f;     // the same by the ring's size
+        /// A place in No Mercy's ring (280, 400 ...) at the same place of Vendetta's, in this frame's units
+        constexpr float place(float v) { return v * kUnit / kRingUnit; }
+        constexpr float kEase = 0.0513167f;              // 1 - 0.9^0.5: its 10% a picture at 30 a second, at 60
+        constexpr float kViewTall = 33.0f;               // No Mercy's view, degrees tall
+        constexpr float kGameView = 30.0f;               // the game's
+        constexpr float kMatPelvis = 10.5f + 11.71f;     // Vendetta: a standing pelvis on the mat
+        constexpr uint32_t kMatchCamera = 0x1037A0u;     // FUN_001037a0: the match camera, every match picture
+
+        struct State
+        {
+            bool live = false;
+            float zoom = 16.0f;
+            float cur[6] = {};  // eye x, y, z, target x, y, z (No Mercy's units, the frame)
+            float goal[6] = {};
+            int64_t at = 0;     // when it last ran (ms)
+        } g_state;
+        PS2Runtime::RecompiledFunction g_originalMatchCamera = nullptr;
+        bool g_viewChanged = false; // this file's view (33) left in 0x22B468: the game's put back before the next picture
+        bool g_log = false;         // VENDETTA_CAMERALOG=1: a line a second (the zoom, the eye and target)
+        int64_t g_loggedAt = 0;
+
+        void ease(float &cur, float goal)
+        {
+            if (std::fabs(cur - goal) * 0.1f >= 0.1f)
+                cur -= (cur - goal) * kEase;
+            else
+                cur = goal;
+        }
+
+        // The wide camera's goal (FUN_800e3df0, the rings' numbers)
+        void wideGoal(const V3 *p, int count, bool tall, bool cut, float lift, float out[6])
+        {
+            V3 lo = p[0], hi = p[0];
+            float sumY = 0.0f;
+            for (int i = 0; i < count; ++i)
+            {
+                lo = {std::min(lo.x, p[i].x), std::min(lo.y, p[i].y), std::min(lo.z, p[i].z)};
+                hi = {std::max(hi.x, p[i].x), std::max(hi.y, p[i].y), std::max(hi.z, p[i].z)};
+                sumY += p[i].y;
+            }
+            float avgY = sumY / float(count);
+            float x = (lo.x + hi.x) * 0.5f, z = (lo.z + hi.z) * 0.5f;
+            float size = std::max((hi.x - lo.x) * 1.4f, hi.z - lo.z);
+            if (tall)
+                size = std::max(size, hi.y - lo.y);
+            float zoom = size * 0.01f;
+            if (zoom >= 9.0f && z >= place(-280.0f))
+            {
+                avgY = 150.0f;
+                zoom = 14.0f;
+                x = z = 0.0f;
+            }
+            g_state.zoom = cut ? zoom : g_state.zoom - (g_state.zoom - zoom) * kEase;
+            const float eyeZ = z + 400.0f + g_state.zoom * 100.0f, eyeY = g_state.zoom * 40.0f + 300.0f + lift;
+            const float *cur = g_state.cur;
+            float *goal = g_state.goal;
+            // the holds: the goal kept while the eye moves under 80 and the target under 40
+            const bool eyeStill = std::sqrt((cur[0] - x) * (cur[0] - x) + (cur[2] - eyeZ) * (cur[2] - eyeZ)) < 80.0f;
+            const bool aimStill = std::sqrt((cur[3] - x) * (cur[3] - x) + (cur[5] - z) * (cur[5] - z)) < 40.0f;
+            if (cut || !(eyeStill && aimStill))
+                out[0] = x, out[1] = eyeY, out[2] = eyeZ, out[3] = x, out[5] = z;
+            else
+                out[0] = goal[0], out[1] = goal[1], out[2] = goal[2], out[3] = goal[3], out[5] = goal[5];
+            const float aimY = avgY - g_state.zoom * 10.0f;
+            out[4] = !cut && std::fabs(cur[4] - aimY) < 40.0f ? goal[4] : aimY;
+        }
+
+        /// No Mercy's camera for this picture, from the style's direction (facing, degrees round the ring).
+        void camera(uint8_t *rdram, float facing)
+        {
+            const float angle = facing / 180.0f * kPi;
+            const float faceSin = std::sin(angle), faceCos = std::cos(angle);
+            const auto toFrame = [&](V3 v) { return facing == 0.0f ? v : turned(v, -faceSin, faceCos); };
+            const auto toWorld = [&](V3 v) { return facing == 0.0f ? v : turned(v, faceSin, faceCos); };
+            const uint16_t flags = Ps2FastRead16(rdram, kFlags);
+            const int64_t now = nowMs();
+            const bool fresh = g_state.live && now - g_state.at <= 100;
+            bool cut = (flags & 7u) != 0u || !g_state.live || now - g_state.at > 3000;
+
+            bool followed[4] = {};
+            followedFighters(rdram, followed);
+            V3 points[4] = {};
+            int count = 0;
+            float lowest = 1e9f;
+            for (uint32_t i = 0; i < 4u; ++i)
+            {
+                if (!followed[i])
+                    continue;
+                const uint32_t f = kFighters + i * kFighterStride;
+                const V3 hips{readF(rdram, f + 0x15Cu), readF(rdram, f + 0x160u), readF(rdram, f + 0x164u)};
+                lowest = std::min(lowest, hips.y);
+                const V3 p = toFrame(hips);
+                points[count] = {p.x * kUnit, p.y * kUnit, p.z * kUnit};
+                ++count;
+            }
+            if (count == 0)
+                return;
+            const bool cage = vendetta_cage::cageMatch(rdram) || vendetta_cell::cellMatch(rdram);
+            const float lift = cage ? std::max(0.0f, lowest - kMatPelvis) * kUnit : 0.0f;
+
+            // the game's own camera since the last picture (a move's close-up): carry on from where it left the camera
+            if (g_state.live && !fresh && !cut)
+            {
+                const V3 eye = toFrame({readF(rdram, kCamera), readF(rdram, kCamera + 4u), readF(rdram, kCamera + 8u)});
+                const V3 dir = toFrame({readF(rdram, kCamera + 12u), readF(rdram, kCamera + 16u), readF(rdram, kCamera + 20u)});
+                const float *goal = g_state.goal;
+                const float reach = std::sqrt((goal[0] - goal[3]) * (goal[0] - goal[3]) + (goal[1] - goal[4]) * (goal[1] - goal[4]) +
+                                              (goal[2] - goal[5]) * (goal[2] - goal[5]));
+                const V3 e{eye.x * kUnit, eye.y * kUnit, eye.z * kUnit};
+                const float values[6] = {e.x, e.y, e.z, e.x + dir.x * reach, e.y + dir.y * reach, e.z + dir.z * reach};
+                std::copy(values, values + 6, g_state.cur);
+            }
+
+            float next[6];
+            wideGoal(points, count, cage, cut, lift, next);
+            std::copy(next, next + 6, g_state.goal);
+            for (int k = 0; k < 6; ++k)
+            {
+                if (cut)
+                    g_state.cur[k] = g_state.goal[k];
+                else
+                    ease(g_state.cur[k], g_state.goal[k]);
+            }
+            g_state.live = true;
+            g_state.at = now;
+            if (g_log && now - g_loggedAt >= 1000)
+            {
+                g_loggedAt = now;
+                const float *e = g_state.cur;
+                std::cerr << "[camera] nomercy followed " << count << " zoom " << g_state.zoom
+                          << " eye " << e[0] / kUnit << "," << e[1] / kUnit << "," << e[2] / kUnit << " target " << e[3] / kUnit
+                          << "," << e[4] / kUnit << "," << e[5] / kUnit << (cut ? " cut" : "") << (lift > 0.0f ? " lifted" : "")
+                          << std::endl;
+            }
+
+            // into the game's camera
+            const float *c = g_state.cur;
+            const V3 eye = toWorld({c[0] / kUnit, c[1] / kUnit, c[2] / kUnit});
+            const V3 aim = toWorld({c[3] / kUnit, c[4] / kUnit, c[5] / kUnit});
+            V3 dir{aim.x - eye.x, aim.y - eye.y, aim.z - eye.z};
+            const float n = length(dir);
+            if (n <= 0.0f)
+                return;
+            dir = {dir.x / n, dir.y / n, dir.z / n};
+            writeF(rdram, kAim, aim.x);
+            writeF(rdram, kAim + 4u, aim.y);
+            writeF(rdram, kAim + 8u, aim.z);
+            writeF(rdram, kEasedPos, eye.x);
+            writeF(rdram, kEasedPos + 4u, eye.y);
+            writeF(rdram, kEasedPos + 8u, eye.z);
+            writeF(rdram, kEasedDir, dir.x);
+            writeF(rdram, kEasedDir + 4u, dir.y);
+            writeF(rdram, kEasedDir + 8u, dir.z);
+            writeF(rdram, kCamera, eye.x);
+            writeF(rdram, kCamera + 4u, eye.y);
+            writeF(rdram, kCamera + 8u, eye.z);
+            writeF(rdram, kCamera + 12u, dir.x);
+            writeF(rdram, kCamera + 16u, dir.y);
+            writeF(rdram, kCamera + 20u, dir.z);
+            Ps2FastWrite32(rdram, kCameraRoll, Ps2FastRead32(rdram, kRoll));
+            writeF(rdram, kFov, kViewTall);
+            g_viewChanged = true;
+            Ps2FastWrite16(rdram, kFlags, static_cast<uint16_t>(flags & 0xFFF8u));
+        }
+
+        /// FUN_001037a0, the match camera: the game's own view (30) put back first, so its own cameras (a move's
+        /// close-up, the scripted ones) keep theirs; the fight camera's part sets No Mercy's again. Not while the pause
+        /// menu is open (0x22FDE4 & 6 == 2): the fight camera isn't run then and the picture stays as it was, its view
+        /// and the camera's place kept (fresh, so it carries on gliding after the pause, no cut)
+        void matchCamera(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            constexpr uint32_t kMatchFlags = 0x22FDE4u;
+            const bool paused = (Ps2FastRead16(rdram, kMatchFlags) & 6u) == 2u;
+            if (paused && g_state.live)
+                g_state.at = nowMs();
+            if (g_viewChanged && !paused)
+            {
+                writeF(rdram, kFov, kGameView);
+                g_viewChanged = false;
+            }
+            g_originalMatchCamera(rdram, ctx, runtime);
+        }
+    }
+
+    extern int g_style; // the style in use (below)
+
+    bool noMercyStyle(int style) { return style == kNoMercy || style == kWk2; }
+
     /// A cell match with fighters on different levels (the port's own test, step 3, on every fighter still in it): the
     /// default style runs the port then
     bool cellLevelsSplit(uint8_t *rdram)
@@ -504,7 +727,11 @@ namespace vendetta_camera
             g_original(rdram, ctx, runtime);
             return;
         }
-        fightCamera(rdram, g_rig);
+        // No Mercy's wide camera, from the front ("nomercy") or from a corner ("wk2")
+        if (noMercyStyle(g_style))
+            nomercy::camera(rdram, g_rig.facing);
+        else
+            fightCamera(rdram, g_rig);
         ctx->pc = getRegU32(ctx, 31);
     }
 
@@ -512,23 +739,11 @@ namespace vendetta_camera
     {
         Rig rig;
         if (style == "nomercy")
-        {
-            // In the style of WWF No Mercy (N64, AKI 2000): in front of the ring like the game's own, sliding with the
-            // action, but looking down more (about 25 degrees: much more of the ring's floor), a little further back
-            // when the fighters are close together, and the whole ring when they're apart.
-            rig.name = "nomercy";
-            rig.tilt = -24.0f;
-            rig.tiltRopes = -30.0f;
-            rig.rangeMin = 22.0f;
-            rig.rangeMinTwo = 22.0f;
-            rig.rangeMax = 80.0f;
-            rig.rangeEase = 0.25f;
-        }
+            rig.name = "nomercy"; // (No Mercy's own camera, not a rig: nomercy::camera)
         else if (style == "wk2")
         {
-            // In the style of Wrestle Kingdom 2 (PS2, Yuke's 2007): No Mercy's camera, watching from a corner of the
-            // ring all match (the ring a diamond on screen), with the controls turned to match.
-            rig = rigFor("nomercy");
+            // In the style of Wrestle Kingdom 2: No Mercy's wide camera from a corner of the ring all match (the ring a
+            // diamond on screen), with the controls turned to match.
             rig.name = "wk2";
             rig.facing = 45.0f;
         }
@@ -738,6 +953,13 @@ namespace vendetta_camera
             g_fileTime = std::filesystem::last_write_time(g_file, error);
         }
         runtime.replaceFunction(kFightCamera, replacement);
+        nomercy::g_log = std::getenv("VENDETTA_CAMERALOG") && std::getenv("VENDETTA_CAMERALOG")[0] == '1';
+        if (!g_verify)
+        {
+            nomercy::g_originalMatchCamera = runtime.lookupFunction(nomercy::kMatchCamera);
+            if (nomercy::g_originalMatchCamera)
+                runtime.replaceFunction(nomercy::kMatchCamera, nomercy::matchCamera);
+        }
         if (!g_verify)
         {
             g_originalPadRead = runtime.lookupFunction(kPadRead);
