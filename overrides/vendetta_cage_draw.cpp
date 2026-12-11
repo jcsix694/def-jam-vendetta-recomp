@@ -2,7 +2,9 @@
 // (the classic steel cage): it stands on the apron's outer edge from the apron up (only the ring's own posts reach the
 // floor), each side (4 on the game's square, 6 on the six-sided ring) chain-link panels between upright tubes, a box
 // truss of tubes round the top, a corner post at each corner, a framed door at one end of one side (only the look: the
-// way out is over the top), no roof. Silver; the sides facing the camera fainter, the posts near it fading as the game's.
+// way out is over the top), no roof. Silver; while the fight is played and anyone in the match is inside it, the sides
+// facing the camera fainter and the posts near the camera fading as the game's (eased in and out); with nobody in the
+// match inside, and in the fly-in, the intros and the victories, all of it solid.
 // Copied into ps2xRuntime/src/runner/ by tools/sync_generated.py; edit this file in the repo's overrides/ folder.
 //
 // When: each match picture, at the start of FUN_001a2cf8 (the ropes' spring, called right after the ring is drawn in
@@ -23,7 +25,7 @@
 // Hell in a Cell's cell (vendetta_cell.cpp) is drawn the same way from its own model, cell4.vcage / cell6.vcage in the
 // cell's folder (no cell is built here: without its file nothing is drawn): each side at the cell's own distance (the
 // six-sided cell's slanted sides nearer than its front and back), and its roof (the file's version 3 marks the roof's
-// polygons) always drawn solid, wherever the camera is (fighters stand on it).
+// polygons), always solid but for the trusses along a wall, which fade with their wall. Someone on the roof is not inside.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
@@ -34,12 +36,15 @@
 #include "vendetta_ring.h"
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <string>
 #include <vector>
 
 namespace vendetta_cage_draw
@@ -61,8 +66,17 @@ namespace vendetta_cage_draw
     constexpr float kPanelWidth = 28.0f;             // about this wide between upright tubes
     constexpr float kTileUnits = 8.0f;               // the mesh texture repeats every 8 units (8 diamonds across)
     constexpr float kDoorWidth = 12.0f, kDoorHeight = 26.0f, kDoorFromCorner = 4.0f;
-    constexpr int kNearAlpha = 0x40, kSolid = 0x80;  // the sides facing the camera: half as strong
+    constexpr int kNearAlpha = 0x40, kSolid = 0x80;  // a side facing the camera with someone inside: half as strong
     constexpr float kInsideNear = 8.0f;              // a wall fades as the camera comes this near it from inside
+    constexpr float kFadeTime = 0.25f;               // seconds for a side to go see-through or solid again
+    constexpr float kWallTrussIn = 3.0f; // a roof truss this near inside one wall all along hangs on that wall (the cell's rim is 2.74 wide)
+    // the fighters' records (their body points from +0x150, 12 bytes each: 1 the hips); +0x30 the player (-1 none),
+    // +0x5BB bit 0x10 out of the match, +0x5BC bit 2 in play (cleared for a team-mate over the top, waiting outside)
+    constexpr uint32_t kFighters = 0x22FE08u, kFighterSize = 0xCD8u, kFighterCount = 0x29AB10u;
+    constexpr uint32_t kPlayer = 0x30u, kOut = 0x5BBu, kPlay = 0x5BCu;
+    constexpr uint8_t kOutOfMatch = 0x10u, kInPlay = 2u;
+    // the match's phase (3 while the fight runs) and its flags (0x1000: the match decided)
+    constexpr uint32_t kFightPhase = 0x22FBE4u, kMatchFlags = 0x22FDE4u, kDecided = 0x1000u;
 
     // the host images (ids 0x52000000 on: free) at their GS addresses; GS size 64 x 64, larger images: the HD path
     constexpr uint32_t kMeshImage = 0x52000001u, kSteelImage = 0x52000002u;
@@ -96,6 +110,11 @@ namespace vendetta_cage_draw
 
     std::vector<Piece> g_pieces;
     int g_builtSides = -1;
+    // how see-through each side is (0 solid .. 1 as see-through as a side gets), and how much of the fades near the camera
+    // apply (0 none: nobody inside): eased toward what this picture wants, so a wall never snaps between the two
+    float g_fade[16] = {}, g_insideFade = 0.0f;
+    bool g_fadeStarted = false;
+    std::chrono::steady_clock::time_point g_fadeLast;
     int g_sides = 0;
     float g_normal[16][2] = {}, g_middle[16][2] = {};
     float g_plane = kFrame; // the walls' plane from the middle: the model's wires at cage.json's walls, our own cage's at kFrame
@@ -546,6 +565,24 @@ namespace vendetta_cage_draw
             if (p.roof)
             {
                 p.side = p.sideB = -1;
+                // a truss hanging along the inside of one wall (upright, every corner within kWallTrussIn of that wall):
+                // that wall's side too, so it fades with the wall it hangs on (the rest of the roof is always solid).
+                // Upright = not flat: the truss's thin pole along its top is a strip of its own, 0.45 tall
+                float yLo = 1e9f, yHi = -1e9f;
+                for (int i = 0; i < p.n; ++i)
+                    yLo = std::min(yLo, p.p[i].y), yHi = std::max(yHi, p.p[i].y);
+                if (yHi - yLo > 0.1f)
+                    for (int k = 0; k < g_sides && p.side < 0; ++k)
+                    {
+                        bool along = true;
+                        for (int i = 0; i < p.n && along; ++i)
+                        {
+                            const float by = p.p[i].x * g_normal[k][0] + p.p[i].z * g_normal[k][1] - g_planeOf[k];
+                            along = by > -kWallTrussIn && by < 0.5f;
+                        }
+                        if (along)
+                            p.side = k;
+                    }
                 continue;
             }
             int best = 0, second = 1;
@@ -571,7 +608,9 @@ namespace vendetta_cage_draw
                 }
             p.upright = std::hypot(hi[0] - lo[0], hi[2] - lo[2]) < 3.0f && hi[1] - lo[1] > 10.0f;
         }
-        std::cerr << "[cell] the cell drawn from its model: " << g_sides << " sides, " << g_pieces.size() << " pieces" << std::endl;
+        const auto wallTrusses = std::count_if(g_pieces.begin(), g_pieces.end(), [](const Piece &p) { return p.roof && p.side >= 0; });
+        std::cerr << "[cell] the cell drawn from its model: " << g_sides << " sides, " << g_pieces.size() << " pieces, "
+                  << wallTrusses << " trusses along its walls" << std::endl;
     }
 
     void build()
@@ -742,7 +781,7 @@ namespace vendetta_cage_draw
 
     uint32_t g_polygons = 0;
 
-    void polygon(Packet &packet, const Piece &piece, const float colour[3], int alpha)
+    void sendPiece(Packet &packet, const Piece &piece, const float colour[3], int alpha)
     {
         Lane one[24], two[24];
         for (int i = 0; i < piece.n; ++i)
@@ -791,6 +830,117 @@ namespace vendetta_cage_draw
                        uint64_t(toUnsigned(p.f[10]) << 4));
         }
         ++g_polygons;
+    }
+
+    // ---- long triangles cut before they go to the GS
+    // The GS is given each corner's depth as the distance itself (Z = 2^20 - 128 x distance, not divided) and spreads it
+    // evenly across the triangle on the screen. The true distance is not even across the screen (1 / distance is), so
+    // inside a triangle the depth comes out too far, never too near: the more so the more its far corner is further
+    // than its near one. A long strip lying on the floor (the cell's and the cage's bottom bar, 30 to 40 long) then
+    // loses to the floor from some angles, a wedge of it missing from a post. So a triangle on the screen is halved at
+    // its longest side while that side is longer than max(kCutShort, kCutShare x its nearest corner's distance): near
+    // the camera into pieces 8 long, further away longer, in proportion. A piece that needs none is sent as it was.
+    // Everything this draw sends comes through here (a model's pieces, the door turned, the roof's shadow layer, which
+    // is so cut as the roof under it is).
+    constexpr float kCutShort = 8.0f, kCutShare = 0.15f, kCutClose = 2.0f;
+    constexpr int kCutMost = 256; // the most pieces one triangle becomes
+
+    struct Corner
+    {
+        Point at;
+        float x, y, w; // in clip space: x and y not divided, the distance
+    };
+
+    Corner cornerOf(const Point &p)
+    {
+        float c[4];
+        for (int j = 0; j < 4; ++j)
+            c[j] = ((p.x * g_matrix[j] + p.y * g_matrix[4 + j]) + p.z * g_matrix[8 + j]) + g_matrix[12 + j];
+        return {p, c[0], c[1], c[3]};
+    }
+
+    // longer than its distance allows, and on the screen (a triangle with all its corners past one of the screen's
+    // sides, or behind the camera, is sent whole: the clip takes it away; in clip space, so a corner behind the camera
+    // counts right)
+    bool tooLong(const Corner &a, const Corner &b, const Corner &c)
+    {
+        // VENDETTA_CUTLONG=0: no cutting (a comparison)
+        static const bool cutOn = !(std::getenv("VENDETTA_CUTLONG") && *std::getenv("VENDETTA_CUTLONG") == '0');
+        if (!cutOn)
+            return false;
+        const Corner *const t[3] = {&a, &b, &c};
+        bool left = true, right = true, above = true, below = true, behind = true;
+        for (const Corner *k : t)
+        {
+            behind = behind && k->w < kCutClose;
+            left = left && k->x < 1792.0f * k->w, right = right && k->x > 2304.0f * k->w;
+            above = above && k->y < 1936.0f * k->w, below = below && k->y > 2160.0f * k->w;
+        }
+        if (behind || left || right || above || below)
+            return false;
+        auto length = [](const Point &p, const Point &q) {
+            const float dx = q.x - p.x, dy = q.y - p.y, dz = q.z - p.z;
+            return std::sqrt(dx * dx + dy * dy + dz * dz);
+        };
+        const float longest = std::max({length(a.at, b.at), length(b.at, c.at), length(c.at, a.at)});
+        const float nearest = std::max(std::min({a.w, b.w, c.w}), kCutClose);
+        return longest > std::max(kCutShort, kCutShare * nearest);
+    }
+
+    uint32_t g_cutPieces = 0; // the triangles cut this picture made (the first picture's line, VENDETTA_CUTLOG)
+
+    void polygon(Packet &packet, const Piece &piece, const float colour[3], int alpha)
+    {
+        Corner corners[8];
+        for (int i = 0; i < piece.n; ++i)
+            corners[i] = cornerOf(piece.p[i]);
+        bool any = false;
+        for (int i = 1; i + 1 < piece.n && !any; ++i)
+            any = tooLong(corners[0], corners[i], corners[i + 1]);
+        if (!any)
+        {
+            sendPiece(packet, piece, colour, alpha);
+            return;
+        }
+        Piece one = piece;
+        one.n = 3;
+        auto send = [&](const Point &a, const Point &b, const Point &c) {
+            one.p[0] = a, one.p[1] = b, one.p[2] = c;
+            sendPiece(packet, one, colour, alpha);
+        };
+        auto middle = [](const Point &p, const Point &q) {
+            return Point{(p.x + q.x) * 0.5f, (p.y + q.y) * 0.5f, (p.z + q.z) * 0.5f, (p.s + q.s) * 0.5f, (p.t + q.t) * 0.5f};
+        };
+        std::vector<std::array<Corner, 3>> todo;
+        for (int i = 1; i + 1 < piece.n; ++i)
+        {
+            todo.assign(1, {corners[0], corners[i], corners[i + 1]});
+            int made = 0;
+            while (!todo.empty())
+            {
+                const std::array<Corner, 3> t = todo.back();
+                todo.pop_back();
+                if (made + static_cast<int>(todo.size()) + 1 >= kCutMost || !tooLong(t[0], t[1], t[2]))
+                {
+                    send(t[0].at, t[1].at, t[2].at);
+                    ++made;
+                    continue;
+                }
+                // halved at its longest side, the corners kept in their turn (the face's winding as it was)
+                float side[3];
+                for (int k = 0; k < 3; ++k)
+                {
+                    const Point &p = t[k].at, &q = t[(k + 1) % 3].at;
+                    side[k] = (q.x - p.x) * (q.x - p.x) + (q.y - p.y) * (q.y - p.y) + (q.z - p.z) * (q.z - p.z);
+                }
+                const int k = side[0] >= side[1] && side[0] >= side[2] ? 0 : side[1] >= side[2] ? 1 : 2;
+                const Corner &a = t[k], &b = t[(k + 1) % 3], &c = t[(k + 2) % 3];
+                const Corner m = cornerOf(middle(a.at, b.at));
+                todo.push_back({a, m, c});
+                todo.push_back({m, b, c});
+            }
+            g_cutPieces += static_cast<uint32_t>(made);
+        }
     }
 
     // A fighter on the cell's roof casts its shadow there (the user's choice: across the whole top, as the floor's). The
@@ -998,27 +1148,87 @@ namespace vendetta_cage_draw
             off[k] = eyeX * g_normal[k][0] + eyeZ * g_normal[k][1] - g_planeOf[k];
             facing[k] = off[k] > 0.0f;
         }
+        // which sides are see-through: while the fight is played and anyone in the match is inside the cage or the cell,
+        // every side facing the camera (the camera outside its line) is half see-through, the far ones solid; with nobody
+        // in the match inside (everyone outside on the floor, on the cell's roof, or climbing a wall's outside) all of it is
+        // solid, and so are the fly-in, the intros and everything from the match decided on (the finish, the victories).
+        // The fades near the camera (a post, a mesh the camera is close to, a wall just behind it) only while someone is
+        // inside too. A cell's roof is always solid; only a truss along a wall fades with its wall.
+        // In the match: a fighter taking part (a player), not out of the match, in play (a team-mate over the top, waiting
+        // outside, is not), not out by a fall. Inside: the hips within every side's line, not on the cell's roof.
+        const bool fightShown = Ps2FastRead32(rdram, kFightPhase) == 3u && !(Ps2FastRead16(rdram, kMatchFlags) & kDecided);
+        const int32_t fighters = std::clamp(static_cast<int32_t>(Ps2FastRead32(rdram, kFighterCount)), 0, 4);
+        bool anyoneInside = false;
+        char where[4] = {'-', '-', '-', '-'}; // for the log: i inside, o outside, r on the roof, x not in the match
+        for (int32_t f = 0; f < fighters; ++f)
+        {
+            const uint32_t at = kFighters + kFighterSize * static_cast<uint32_t>(f);
+            if (static_cast<int32_t>(Ps2FastRead32(rdram, at + kPlayer)) == -1 || (Ps2FastRead8(rdram, at + kOut) & kOutOfMatch) ||
+                !(Ps2FastRead8(rdram, at + kPlay) & kInPlay) || vendetta_cage::outByFall(rdram, at))
+            {
+                where[f] = 'x';
+                continue;
+            }
+            if (g_cell && vendetta_cell::onRoof(rdram, at))
+            {
+                where[f] = 'r';
+                continue;
+            }
+            const float hx = readF(rdram, at + 0x150u + 12u), hz = readF(rdram, at + 0x158u + 12u);
+            bool in = std::isfinite(hx) && std::isfinite(hz);
+            for (int k = 0; k < g_sides && in; ++k)
+                in = hx * g_normal[k][0] + hz * g_normal[k][1] - g_planeOf[k] <= 0.0f;
+            where[f] = in ? 'i' : 'o';
+            anyoneInside = anyoneInside || in;
+        }
+        const bool seeThrough = fightShown && anyoneInside;
+        // VENDETTA_SEELOG=1: once a second, what is see-through and why (the camera, the fight, each fighter, the sides)
+        static const bool seeLog = std::getenv("VENDETTA_SEELOG") && *std::getenv("VENDETTA_SEELOG") != '0';
+        static uint32_t seePictures = 0;
+        if (seeLog && ++seePictures % 60u == 0u)
+        {
+            std::cerr << (g_cell ? "[cell]" : "[cage]") << " see-through: camera " << eyeX << " " << eyeY << " " << eyeZ
+                      << (fightShown ? ", the fight" : ", not the fight (all solid)") << "; fighters "
+                      << std::string(where, where + std::max(fighters, 1)) << " (i inside, o outside, r on the roof, x not in the match)"
+                      << (seeThrough ? "; sides" : "; nobody inside or not the fight: all solid; sides");
+            for (int k = 0; k < g_sides; ++k)
+                std::cerr << ' ' << (seeThrough && facing[k] ? '1' : '0');
+            std::cerr << std::endl;
+        }
+        {
+            const auto now = std::chrono::steady_clock::now();
+            const float step = g_fadeStarted
+                                   ? std::clamp(std::chrono::duration<float>(now - g_fadeLast).count(), 0.0f, 0.1f) / kFadeTime
+                                   : 1.0f; // the match's first picture: as it is at once
+            g_fadeLast = now, g_fadeStarted = true;
+            auto ease = [&](float &v, bool want) { v = want ? std::min(v + step, 1.0f) : std::max(v - step, 0.0f); };
+            for (int k = 0; k < g_sides; ++k)
+                ease(g_fade[k], seeThrough && facing[k]);
+            ease(g_insideFade, seeThrough);
+        }
         auto alphaOf = [&](const Piece &p) {
-            if (p.roof)
-                return kSolid; // a cell's roof: always solid, wherever the camera is (the user: "always draw roof solid
-                               // no matter where": fighters stand on it)
+            auto faded = [](float amount) { return static_cast<int>(kSolid - (kSolid - kNearAlpha) * amount + 0.5f); };
+            if (p.roof) // the cell's roof: always solid, a truss along a wall as see-through as its wall
+                return p.side >= 0 ? faded(g_fade[p.side]) : kSolid;
             const bool towardCamera = p.sideB < 0 ? facing[p.side] : facing[p.side] && facing[p.sideB];
-            int a = towardCamera ? kNearAlpha : kSolid;
+            // a corner's piece (two sides): see-through as the more see-through of its two
+            const int a = faded(p.sideB < 0 ? g_fade[p.side] : std::max(g_fade[p.side], g_fade[p.sideB]));
+            float nearCam = 1.0f; // the fades near the camera, applied as far as g_insideFade
             if (p.upright) // as the game fades its ring posts near the camera: 0.4 of it at the camera, all of it from 50 away
             {
                 const float dx = p.cx - eyeX, dz = p.cz - eyeZ, d2 = dx * dx + dz * dz;
                 if (d2 < 2500.0f)
-                    a = static_cast<int>(a * (0.4f + 0.6f * d2 / 2500.0f));
+                    nearCam *= 0.4f + 0.6f * d2 / 2500.0f;
             }
             if (p.kind == Kind::Mesh && towardCamera && off[p.side] < 30.0f)
                 // the mesh facing a camera close to it: its wires would fill the picture, so it fades away, to a tenth
                 // of its strength 4 units off it, all of it from 30 away
-                a = static_cast<int>(a * std::clamp((off[p.side] - 4.0f) / 26.0f, 0.1f, 1.0f));
+                nearCam *= std::clamp((off[p.side] - 4.0f) / 26.0f, 0.1f, 1.0f);
             if (!facing[p.side] && off[p.side] > -kInsideNear)
                 // the close fight camera just inside a wall (a fight against that side): the wall beside it, wires and
                 // tubes, would fill the picture's edge, so it fades away, gone within 1.5 of it, all of it from 8 inside
-                a = static_cast<int>(a * std::clamp((-off[p.side] - 1.5f) / (kInsideNear - 1.5f), 0.0f, 1.0f));
-            return a;
+                nearCam *= std::clamp((-off[p.side] - 1.5f) / (kInsideNear - 1.5f), 0.0f, 1.0f);
+            return static_cast<int>(a * (1.0f - (1.0f - nearCam) * g_insideFade));
         };
         const float c[3] = {128.0f * readF(rdram, kArenaColour), 128.0f * readF(rdram, kArenaColour + 4u),
                             128.0f * readF(rdram, kArenaColour + 8u)};
@@ -1029,6 +1239,7 @@ namespace vendetta_cage_draw
         packet.ad(0x09u, 0ull);         // CLAMP_2: repeat
         packet.ad(0x15u, 0x60ull);      // TEX1_2
         g_polygons = 0;
+        g_cutPieces = 0;
         std::vector<int> alphas(g_pieces.size());
         for (size_t i = 0; i < g_pieces.size(); ++i)
             alphas[i] = alphaOf(g_pieces[i]);
@@ -1114,8 +1325,19 @@ namespace vendetta_cage_draw
         if (!g_toldMatch)
         {
             g_toldMatch = true;
-            std::cerr << (g_cell ? "[cell] the cell's" : "[cage] the cage's") << " first picture: " << g_polygons << " polygons, "
-                      << packet.q.size() * 8u << " bytes" << std::endl;
+            std::cerr << (g_cell ? "[cell] the cell's" : "[cage] the cage's") << " first picture: " << g_polygons << " polygons ("
+                      << g_cutPieces << " of them cut from long ones), " << packet.q.size() * 8u << " bytes" << std::endl;
+        }
+        // VENDETTA_CUTLOG=1: every 300 pictures the long triangles' cutting (this picture's, and the most in one)
+        static const bool cutLog = std::getenv("VENDETTA_CUTLOG") && *std::getenv("VENDETTA_CUTLOG") != '0';
+        if (cutLog)
+        {
+            static uint32_t pictures = 0, most = 0, mostBytes = 0;
+            most = std::max(most, g_polygons), mostBytes = std::max(mostBytes, static_cast<uint32_t>(packet.q.size() * 8u));
+            if (++pictures % 300u == 1u)
+                std::cerr << (g_cell ? "[cell]" : "[cage]") << " cut: " << g_polygons << " polygons (" << g_cutPieces
+                          << " cut from long ones), " << packet.q.size() * 8u << " bytes; the most in a picture so far "
+                          << most << " polygons, " << mostBytes << " bytes" << std::endl;
         }
     }
 }
@@ -1257,6 +1479,7 @@ void vendetta_cage::prepareDraw(uint8_t *rdram, PS2Runtime &runtime)
     g_runtime = &runtime;
     g_toldMatch = false;
     g_builtSides = -2; // built again at the first picture (the ring's shape is set later in the match's start)
+    g_fadeStarted = false;
     g_pieces.clear();
     g_cell = vendetta_cell::cellMatch(rdram);
     if (cageMatch(rdram))

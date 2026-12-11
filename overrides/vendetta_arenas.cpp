@@ -54,6 +54,7 @@
 // VENDETTA_ARENA_STRESS=<N> each object drawn N times over itself, VENDETTA_ARENA_SPLIT=<N> each triangle drawn as N
 //                           smaller ones over the same area (N times the detail), VENDETTA_ARENA_TEXSCALE=<k> each
 //                           texture made k times larger (speed tests: a bigger arena, HD textures)
+// VENDETTA_CUTLONG=0         a mod arena's long triangles not cut (see kCutShort; the cage's and the cell's too)
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
@@ -397,6 +398,7 @@ namespace vendetta_arenas
         struct Stats
         {
             uint64_t objects = 0, triangles = 0, clipped = 0, culled = 0, gameObjects = 0, badSlots = 0, skippedBatches = 0;
+            uint64_t cutPieces = 0; // the pieces a mod arena's long triangles were cut into
         } g_stats;
         Clock::time_point g_lastStats = Clock::now();
         bool g_abOurs = false;
@@ -972,6 +974,7 @@ namespace vendetta_arenas
             float p[4];    // clip space
             float x, y;    // p.xy x Q
             bool pastNear, guard;
+            float at[3];   // the place in the world (a mod arena's long triangles cut by their length)
         };
 
         // One vertex in the clipper's buffer (VU 3 / 27): STQ, the colour, (x - 2048, y - 2048, z, w)
@@ -1258,7 +1261,20 @@ namespace vendetta_arenas
         };
 
         // The VU's rounding (toward zero) while our draw does the kernel's maths, the caller's after
-        void drawOurs(uint8_t *rdram, const Mesh &mesh, bool scrolled, float du, float dv, const DrawWith *with = nullptr)
+        // A mod arena's long triangles cut before they go to the GS. The GS is given each corner's depth as the distance
+        // itself (Z = 2^20 - 128 x distance, not divided) and spreads it evenly across the triangle on the screen; the
+        // true distance is not even across the screen (1 / distance is), so inside a triangle the depth comes out too far,
+        // never too near, the more so the more its far corner is further than its near one: a long piece lying on a
+        // surface (a barrier's foot on the floor, the cage's bar on the mat) loses to it from some angles. So a triangle on
+        // the screen is halved at its longest side while that side is longer than max(kCutShort, kCutShare x its nearest
+        // corner's distance), as the cage's and the cell's draw does. Only a mod's arena (the game's own are drawn as the
+        // game draws them, and the check compares those); its shadow floor is cut by the same rule, so its pieces stay the
+        // floor's own and the shadows' depth test (equal) still finds them.
+        constexpr float kCutShort = 8.0f, kCutShare = 0.15f, kCutClose = 2.0f;
+        constexpr int kCutMost = 256; // the most pieces one triangle becomes
+
+        void drawOurs(uint8_t *rdram, const Mesh &mesh, bool scrolled, float du, float dv, const DrawWith *with = nullptr,
+                      bool cutLong = false)
         {
             const VuRounding rounding;
             const bool shadow = mesh.kernel == 0x10u;
@@ -1400,20 +1416,120 @@ namespace vendetta_arenas
                     c.y = c.p[1] * q;
                     c.pastNear = (clipFlags(c.x, c.y, c.p[2], kNearZ) & 0x10u) != 0u;
                     c.guard = (clipFlags(c.x - 2048.0f, c.y - 2048.0f, c.p[2], kGuard) & 0x0Fu) != 0u;
+                    c.at[0] = v.pos[0], c.at[1] = v.pos[1], c.at[2] = v.pos[2];
                 }
                 packed.resize(count * 6u);
                 for (size_t k = 0; k < count; ++k)
                     packCorner(&packed[k * 6u], corners[k]);
-                // each triangle: 0 drawn, 1 skipped, 2 cut (a fan)
+                // a mod arena's triangle too long for its distance, and on the screen (see kCutShort)
+                // VENDETTA_CUTLONG=0: no cutting (a comparison)
+                static const bool cutOn = !(std::getenv("VENDETTA_CUTLONG") && *std::getenv("VENDETTA_CUTLONG") == '0');
+                auto tooLong = [&](const Corner &a, const Corner &b, const Corner &c) {
+                    if (!cutLong || !cutOn)
+                        return false;
+                    // off the screen (all its corners past one of the screen's sides, or behind the camera; in clip
+                    // space, so a corner behind the camera counts right): the clip takes it away whole
+                    const Corner *const t[3] = {&a, &b, &c};
+                    bool left = true, right = true, above = true, below = true, behind = true;
+                    for (const Corner *k : t)
+                    {
+                        behind = behind && k->p[3] < kCutClose;
+                        left = left && k->p[0] < 1792.0f * k->p[3], right = right && k->p[0] > 2304.0f * k->p[3];
+                        above = above && k->p[1] < 1936.0f * k->p[3], below = below && k->p[1] > 2160.0f * k->p[3];
+                    }
+                    if (behind || left || right || above || below)
+                        return false;
+                    auto length = [](const Corner &p, const Corner &q) {
+                        const float dx = q.at[0] - p.at[0], dy = q.at[1] - p.at[1], dz = q.at[2] - p.at[2];
+                        return std::sqrt(dx * dx + dy * dy + dz * dz);
+                    };
+                    const float longest = std::max({length(a, b), length(b, c), length(c, a)});
+                    const float nearest = std::max(std::min({a.p[3], b.p[3], c.p[3]}), kCutClose);
+                    return longest > std::max(kCutShort, kCutShare * nearest);
+                };
+                // each triangle: 0 drawn, 1 skipped, 2 cut (a fan), 3 cut into shorter ones (a mod arena's, cutLong)
                 auto kind = [&](uint16_t i, uint16_t j, uint16_t k) {
+                    const Corner &a = corners[i], &b = corners[j], &c = corners[k];
+                    if (path != BatchPath::Fast && a.pastNear && b.pastNear && c.pastNear)
+                        return 1;
+                    if (tooLong(a, b, c))
+                        return 3;
                     if (path == BatchPath::Fast)
                         return 0;
-                    const Corner &a = corners[i], &b = corners[j], &c = corners[k];
-                    if (a.pastNear && b.pastNear && c.pastNear)
-                        return 1;
                     if (a.pastNear || b.pastNear || c.pastNear || a.guard || b.guard || c.guard)
                         return 2;
                     return 0;
+                };
+                // a kind 3 triangle halved at its longest side (in the world) until each piece is short enough, each
+                // piece's corners worked out from clip space like a real vertex, then drawn, skipped or cut as any other
+                auto cutDraw = [&](const Corner &a0, const Corner &b0, const Corner &c0) {
+                    auto middle = [&](const Corner &a, const Corner &b) {
+                        Corner v;
+                        for (int j = 0; j < 4; ++j)
+                        {
+                            v.p[j] = (a.p[j] + b.p[j]) * 0.5f;
+                            v.col[j] = (a.col[j] + b.col[j]) * 0.5f;
+                        }
+                        for (int j = 0; j < 3; ++j)
+                        {
+                            v.st[j] = (a.st[j] + b.st[j]) * 0.5f;
+                            v.at[j] = (a.at[j] + b.at[j]) * 0.5f;
+                        }
+                        v.st[3] = vuDiv(1.0f, v.p[3]);
+                        v.x = v.p[0] * v.st[3];
+                        v.y = v.p[1] * v.st[3];
+                        v.pastNear = (clipFlags(v.x, v.y, v.p[2], kNearZ) & 0x10u) != 0u;
+                        v.guard = (clipFlags(v.x - 2048.0f, v.y - 2048.0f, v.p[2], kGuard) & 0x0Fu) != 0u;
+                        return v;
+                    };
+                    static std::vector<std::array<Corner, 3>> todo;
+                    todo.assign(1, {a0, b0, c0});
+                    int made = 0;
+                    while (!todo.empty())
+                    {
+                        const std::array<Corner, 3> t = todo.back();
+                        todo.pop_back();
+                        const Corner &a = t[0], &b = t[1], &c = t[2];
+                        if (made + static_cast<int>(todo.size()) + 1 < kCutMost && tooLong(a, b, c))
+                        {
+                            float side[3];
+                            for (int k = 0; k < 3; ++k)
+                            {
+                                const Corner &p = t[k], &q = t[(k + 1) % 3];
+                                side[k] = (q.at[0] - p.at[0]) * (q.at[0] - p.at[0]) + (q.at[1] - p.at[1]) * (q.at[1] - p.at[1]) +
+                                          (q.at[2] - p.at[2]) * (q.at[2] - p.at[2]);
+                            }
+                            const int k = side[0] >= side[1] && side[0] >= side[2] ? 0 : side[1] >= side[2] ? 1 : 2;
+                            const Corner &x = t[k], &y = t[(k + 1) % 3], &z = t[(k + 2) % 3];
+                            const Corner m = middle(x, y);
+                            todo.push_back({x, m, z});
+                            todo.push_back({m, y, z});
+                            continue;
+                        }
+                        ++made;
+                        if (a.pastNear && b.pastNear && c.pastNear)
+                            ++g_stats.culled;
+                        else if (a.pastNear || b.pastNear || c.pastNear || a.guard || b.guard || c.guard)
+                        {
+                            const size_t before = fanWords.size();
+                            const uint32_t n = clipTriangle(a, b, c, fanWords);
+                            if (n)
+                                fanTags.push_back(n);
+                            else
+                                fanWords.resize(before);
+                            ++g_stats.clipped;
+                        }
+                        else
+                        {
+                            uint64_t words[18];
+                            packCorner(words, a);
+                            packCorner(words + 6, b);
+                            packCorner(words + 12, c);
+                            verts.insert(verts.end(), words, words + 18);
+                            ++g_stats.triangles;
+                        }
+                    }
+                    g_stats.cutPieces += static_cast<uint32_t>(made);
                 };
                 fanWords.clear();
                 fanTags.clear();
@@ -1429,7 +1545,9 @@ namespace vendetta_arenas
                     for (int t = 0; t + 2 < length; ++t)
                     {
                         const int k = kind(strip[t], strip[t + 1], strip[t + 2]);
-                        if (k == 0 && g_split > 1)
+                        if (k == 3)
+                            cutDraw(corners[strip[t]], corners[strip[t + 1]], corners[strip[t + 2]]);
+                        else if (k == 0 && g_split > 1)
                             splitTriangle(corners[strip[t]], corners[strip[t + 1]], corners[strip[t + 2]]);
                         else if (k == 0)
                         {
@@ -1467,7 +1585,9 @@ namespace vendetta_arenas
                 {
                     const uint16_t x = batch.loose[i], y = batch.loose[i + 1], z = batch.loose[i + 2];
                     const int k = kind(x, y, z);
-                    if (k == 0 && g_split > 1)
+                    if (k == 3)
+                        cutDraw(corners[x], corners[y], corners[z]);
+                    else if (k == 0 && g_split > 1)
                         splitTriangle(corners[x], corners[y], corners[z]);
                     else if (k == 0)
                     {
@@ -1540,7 +1660,8 @@ namespace vendetta_arenas
             g_lastStats = now;
             std::cerr << "[arenas] 5 s: " << g_stats.objects << " objects drawn by us, " << g_stats.gameObjects
                       << " by the game; " << g_stats.triangles << " triangles (" << g_stats.clipped << " clipped, "
-                      << g_stats.culled << " culled, " << g_stats.badSlots << " batches with a bad slot)" << std::endl;
+                      << g_stats.culled << " culled, " << g_stats.badSlots << " batches with a bad slot; "
+                      << g_stats.cutPieces << " pieces cut from long ones)" << std::endl;
             g_stats = {};
         }
 
@@ -1600,7 +1721,7 @@ namespace vendetta_arenas
             }
             const bool scrolled = call == Call::Scrolled;
             for (uint32_t i = 0; i < g_stress; ++i)
-                drawOurs(rdram, mesh, scrolled, scrolled ? ctx->f[12] : 0.0f, scrolled ? ctx->f[13] : 0.0f);
+                drawOurs(rdram, mesh, scrolled, scrolled ? ctx->f[12] : 0.0f, scrolled ? ctx->f[13] : 0.0f, nullptr, mod);
             logStats();
             return true;
         }
@@ -1955,7 +2076,7 @@ namespace vendetta_arenas
                     slots.emplace_back(object + 0x120u + 16u * slot, tex0); // VU 0x40 + slot
                 with.slots = &slots;
                 setState(k);
-                drawOurs(rdram, mesh, k.scrolls, k.counter[0], k.counter[1], &with);
+                drawOurs(rdram, mesh, k.scrolls, k.counter[0], k.counter[1], &with, true); // a mod arena's marked part
                 if (g_markCollecting)
                     g_markOursPart.resize(g_markOurs.size(), k.part);
             };
