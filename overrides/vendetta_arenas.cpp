@@ -59,6 +59,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
 #include "runtime/gs/ps2_gs_memory.h"
+#include "vendetta_callthen.h"
 #include "vendetta_cage.h"
 #include "vendetta_cutaway.h"
 #include "vendetta_gsdraw.h"
@@ -4492,15 +4493,9 @@ namespace vendetta_arenas
         // + 0x880, the loader's list; match + 0xC = 0x2361D4). A stage replaced by a mod arena made from another venue:
         // that venue, so the game loads it (its routine, crowd code, fly-in slot and sounds) and the set-up puts the mod's
         // arena in. Only when the venue is the stage itself (not the Low Poly copy of 3 to 4 fighters: High Poly only).
-        // The routine never waits, so the work after it is safe.
-        PS2Runtime::RecompiledFunction g_originalMatchSetUp = nullptr;
-        void matchSetUp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        // Done once the routine has returned (the scheduler can leave it part way through).
+        void putVenue(uint8_t *rdram, uint32_t frontEnd, uint32_t match)
         {
-            const uint32_t frontEnd = getRegU32(ctx, 4), match = getRegU32(ctx, 5), ra = getRegU32(ctx, 31);
-            g_originalMatchSetUp(rdram, ctx, runtime);
-            g_pending = nullptr;
-            if (ctx->pc != ra)
-                return;
             const uint32_t stage = Ps2FastRead32(rdram, frontEnd + 0x54u), venue = Ps2FastRead32(rdram, frontEnd + 0x880u);
             if (venue != stage) // the Low Poly copy of 3 to 4 fighters: High Poly only
                 return;
@@ -4516,6 +4511,16 @@ namespace vendetta_arenas
             std::memcpy(rdram + ((match + 0xCu) & PS2_RAM_MASK), &g_pending->venue, 4);
             std::cerr << "[arenas] " << g_pending->what << ": stage " << stage << " picked, venue " << g_pending->venue
                       << " loaded behind it" << std::endl;
+        }
+
+        PS2Runtime::RecompiledFunction g_originalMatchSetUp = nullptr;
+        void matchSetUp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            const uint32_t frontEnd = getRegU32(ctx, 4), match = getRegU32(ctx, 5);
+            g_pending = nullptr;
+            if (!vendetta_callthen::callThen(rdram, ctx, runtime, g_originalMatchSetUp,
+                                             [frontEnd, match](uint8_t *rdram, R5900Context *) { putVenue(rdram, frontEnd, match); }))
+                std::cerr << "[arenas] the match set-up was left early and can't be waited for: the stage's own arena" << std::endl;
         }
 
         // The mod arena a venue's fights show in Story and Survival: its stage's replacement, and for Def Jam's four story

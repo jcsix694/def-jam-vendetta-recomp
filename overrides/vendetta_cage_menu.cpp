@@ -30,6 +30,7 @@
 // (PIN, SUBMISSION, TKO, ROPE BREAKS under NORMAL, for every battle type; all on leaves the game's 0x5F as it is). Each match's start (FUN_00119d70) logs the rule word, whichever mode set it up.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
+#include "vendetta_callthen.h"
 #include "vendetta_cage.h"
 #include "vendetta_cell.h"
 #include "vendetta_store.h"
@@ -37,6 +38,7 @@
 #include <algorithm>
 #include <bit>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <iterator>
@@ -576,21 +578,20 @@ namespace vendetta_cage_menu
         return out.empty() ? "none" : out;
     }
 
-    // FUN_00140298 (Battle's match set-up, after Choose Stage; it never waits): a cage match's rules into the rule word,
-    // which the routine has just written (0x5F)
-    void matchSetUp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    // VENDETTA_CAGETEST_PAUSE=1 (tests): the scheduler's turn brought up to just before the set-up, so it leaves the routine
+    // part way through, as it does by itself about once in a thousand matches
+    const bool g_testPause = []() { const char *v = std::getenv("VENDETTA_CAGETEST_PAUSE"); return v && v[0] == '1'; }();
+    void pauseForTest(PS2Runtime &runtime)
     {
-        const uint32_t ra = getRegU32(ctx, 31);
-        const bool test = g_haveTest;
-        const vendetta_cage::Rules rules = test ? g_test : choice();
-        g_haveTest = false;
-        g_originalSetUp(rdram, ctx, runtime);
-        if (ctx->pc != ra)
-        {
-            std::cerr << "[cage] Battle's match set-up didn't return at once: the match is played by the game's rules"
-                      << std::endl;
-            return;
-        }
+        int steps = 0;
+        while (steps < 1000000 && !runtime.eeCheckpointDue())
+            ++steps;
+        std::cerr << "[cage] test: the scheduler's turn made due before the match set-up (" << steps << " steps)" << std::endl;
+    }
+
+    // a match's type and ways to win into the rule word, which Battle's match set-up has just written (0x5F)
+    void putRules(uint8_t *rdram, const vendetta_cage::Rules &rules, bool test)
+    {
         const uint16_t before = Ps2FastRead16(rdram, kMatch + 4u);
         const uint8_t kind = Ps2FastRead8(rdram, kMatch + 6u);
         uint16_t word = before;
@@ -640,6 +641,24 @@ namespace vendetta_cage_menu
         if (word != before)
             std::cerr << " -> " << hex(word, 4);
         std::cerr << std::endl;
+    }
+
+    // FUN_00140298 (Battle's match set-up, after Choose Stage): the rules put in once it has returned. It never waits, but
+    // the scheduler can leave it part way through like any routine: the work after it waits for its real end.
+    void matchSetUp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const bool test = g_haveTest;
+        const vendetta_cage::Rules rules = test ? g_test : choice();
+        g_haveTest = false;
+        if (g_testPause)
+            pauseForTest(*runtime);
+        const uint32_t ra = getRegU32(ctx, 31);
+        if (!vendetta_callthen::callThen(rdram, ctx, runtime, g_originalSetUp,
+                                         [rules, test](uint8_t *rdram, R5900Context *) { putRules(rdram, rules, test); }))
+            std::cerr << "[cage] Battle's match set-up was left early and can't be waited for: the match is played by the game's rules"
+                      << std::endl;
+        if (g_testPause)
+            std::cerr << "[cage] test: the match set-up " << (ctx->pc == ra ? "came back at once" : "was left part way through") << std::endl;
     }
 
     // FUN_00119d70 (every match's and rematch's start, whichever mode set it up): the rule word in the log
