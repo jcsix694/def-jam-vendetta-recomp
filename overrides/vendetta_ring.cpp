@@ -18,6 +18,7 @@
 #include "vendetta_cell.h"
 #include "vendetta_mods.h"
 #include "vendetta_ring.h"
+#include "vendetta_cutaway.h"
 #include "vendetta_store.h"
 #include "vendetta_walls.h"
 
@@ -2667,6 +2668,7 @@ namespace vendetta_ring
         // FUN_001a2cf8(step f12): up and out spring back towards rest
         void ropeSpring(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
+            vendetta_arenas::drawFading(rdram); // the arena's pieces fading away or back (vendetta_arenas.cpp)
             vendetta_cage::drawCage(rdram, *runtime); // the ring is drawn: a cage match's cage after it (vendetta_cage_draw.cpp)
             if (!g_active)
             {

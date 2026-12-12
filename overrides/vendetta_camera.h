@@ -18,6 +18,9 @@ namespace vendetta_camera
     // the style in use
     int style();
 
+    // the fight camera made a view since this was last asked (the game's thread: vendetta_cutaway.cpp, once a picture)
+    bool fightCameraRan();
+
     // The style changed while the game runs (the pause menu): used from the next picture, the camera cut straight to it.
     // save: written into settings.toml's [graphics] camera line (the settings program reads the same line), unless the
     // game was started with VENDETTA_CAMERA set to something else than the file says (a test's switch wins) or there is

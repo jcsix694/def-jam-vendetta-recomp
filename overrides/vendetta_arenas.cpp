@@ -59,6 +59,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
 #include "runtime/gs/ps2_gs_memory.h"
+#include "vendetta_cutaway.h"
 #include "vendetta_gsdraw.h"
 #include "vendetta_mods.h"
 #include "vendetta_pictures.h"
@@ -229,6 +230,8 @@ namespace vendetta_arenas
             std::vector<uint16_t> strips;    // the strips' vertices, one strip after another (into vertices)
             std::vector<uint16_t> lengths;   // each strip's length (3 or more)
             std::vector<uint16_t> loose;     // 3 per loose triangle
+            std::vector<int32_t> surface;    // each triangle's surface (the strips' first, then the loose; -1 none), for
+                                             // what is hidden in the camera's way (vendetta_cutaway.cpp); empty: none
             size_t triangles() const
             {
                 size_t n = loose.size() / 3u;
@@ -1258,6 +1261,12 @@ namespace vendetta_arenas
             const float *matrix = nullptr, *scale = nullptr;
             const std::vector<std::pair<uint32_t, uint64_t>> *slots = nullptr; // {a slot's guest address, its TEX0}
             int abe = -1;          // 0 / 1; -1: the tag's
+            // what is in the camera's way left out (vendetta_cutaway.cpp); a piece fading: a see-through part or a glow is
+            // drawn in its place, fainter; a solid one is left out too, and drawn by a later pass (`fading`: only those,
+            // blended by how far they have faded)
+            bool cut = false, fading = false;
+            enum class Look { Solid, SeeThrough, Glow } look = Look::Solid;
+            bool gameTextures = false; // a game arena's: the textures the game uploaded, not host images
         };
 
         // The VU's rounding (toward zero) while our draw does the kernel's maths, the caller's after
@@ -1306,7 +1315,7 @@ namespace vendetta_arenas
                 std::memcpy(&fanLo, guest(rdram, mesh.fanTag), 8);
             const uint64_t fanPrim = mesh.fanTag ? marked((fanLo >> 47) & 0x7FFull) : (primBits | 5ull); // the fan's PRIM
 
-            const bool host = !g_vramTextures && gpu() != nullptr;
+            const bool host = !g_vramTextures && gpu() != nullptr && !(with && with->gameTextures);
             // kept from draw to draw (the game thread only): no allocation once they have grown
             static Packet packet;
             static std::vector<uint64_t> verts, packed, stripWords, fanWords;
@@ -1536,15 +1545,66 @@ namespace vendetta_arenas
                 stripWords.clear();
                 stripTags.clear();
                 verts.clear();
-                size_t at = 0;
+                // a triangle in the camera's way (by its number in the batch): 0 drawn as ever, 1 left out, 2 drawn on its
+                // own, fading
+                const bool cutting = with && with->cut && !batch.surface.empty();
+                auto hiddenPart = [&](size_t number) {
+                    if (!cutting)
+                        return 0;
+                    const float gone = vendetta_cutaway::amount(batch.surface[number]);
+                    if (with->fading)
+                        return gone > 0.0f && gone < 1.0f ? 2 : 1;
+                    if (gone <= 0.0f)
+                        return 0;
+                    return gone >= 1.0f || with->look == DrawWith::Look::Solid ? 1 : 2;
+                };
+                auto drawFaded = [&](uint16_t x, uint16_t y, uint16_t z, size_t number) {
+                    const float left = 1.0f - vendetta_cutaway::amount(batch.surface[number]);
+                    const int k = kind(x, y, z);
+                    if (k == 1)
+                        return;
+                    Corner t[3] = {corners[x], corners[y], corners[z]};
+                    for (Corner &c : t)
+                        if (with->look == DrawWith::Look::Solid)
+                            c.col[3] = 128.0f * left;
+                        else if (with->look == DrawWith::Look::SeeThrough)
+                            c.col[3] *= left;
+                        else
+                            for (int j = 0; j < 3; ++j)
+                                c.col[j] *= left;
+                    if (k == 3)
+                        cutDraw(t[0], t[1], t[2]);
+                    else if (k == 2)
+                    {
+                        const size_t before = fanWords.size();
+                        const uint32_t n = clipTriangle(t[0], t[1], t[2], fanWords);
+                        if (n)
+                            fanTags.push_back(n);
+                        else
+                            fanWords.resize(before);
+                    }
+                    else
+                    {
+                        uint64_t words[18];
+                        for (int c = 0; c < 3; ++c)
+                            packCorner(words + 6 * c, t[c]);
+                        verts.insert(verts.end(), words, words + 18);
+                    }
+                };
+                size_t at = 0, number = 0; // number: the strip's first triangle's
                 for (uint16_t length : batch.lengths)
                 {
                     const uint16_t *strip = &batch.strips[at];
+                    const size_t firstNumber = number;
                     at += length;
+                    number += length - 2u;
                     int first = -1, last = -1;
                     for (int t = 0; t + 2 < length; ++t)
                     {
-                        const int k = kind(strip[t], strip[t + 1], strip[t + 2]);
+                        const int part = hiddenPart(firstNumber + static_cast<size_t>(t));
+                        if (part == 2)
+                            drawFaded(strip[t], strip[t + 1], strip[t + 2], firstNumber + static_cast<size_t>(t));
+                        const int k = part ? 1 : kind(strip[t], strip[t + 1], strip[t + 2]);
                         if (k == 3)
                             cutDraw(corners[strip[t]], corners[strip[t + 1]], corners[strip[t + 2]]);
                         else if (k == 0 && g_split > 1)
@@ -1577,14 +1637,18 @@ namespace vendetta_arenas
                     {
                         const size_t base = stripWords.size();
                         stripWords.insert(stripWords.end(), &packed[strip[i] * 6u], &packed[strip[i] * 6u] + 6);
-                        if (i >= first + 2 && kind(strip[i - 2], strip[i - 1], strip[i]) != 0)
+                        if (i >= first + 2 && (hiddenPart(firstNumber + static_cast<size_t>(i - 2)) != 0 ||
+                                               kind(strip[i - 2], strip[i - 1], strip[i]) != 0))
                             stripWords[base + 5] |= 1ull << 47; // ADC: no drawing kick
                     }
                 }
                 for (size_t i = 0; i + 2 < batch.loose.size(); i += 3)
                 {
                     const uint16_t x = batch.loose[i], y = batch.loose[i + 1], z = batch.loose[i + 2];
-                    const int k = kind(x, y, z);
+                    const int part = hiddenPart(number + i / 3u);
+                    if (part == 2)
+                        drawFaded(x, y, z, number + i / 3u);
+                    const int k = part ? 1 : kind(x, y, z);
                     if (k == 3)
                         cutDraw(corners[x], corners[y], corners[z]);
                     else if (k == 0 && g_split > 1)
@@ -1674,6 +1738,204 @@ namespace vendetta_arenas
             Post,     // FUN_001b3820(object, matrix, colour): a post, pad or turnbuckle
         };
 
+        // ------------------------------------------------------------------ the pieces in the camera's way
+
+        // The scenery's objects at their own places (the picture cards turned to the camera, what slides and the ring's
+        // parts are not in it): their surfaces (vendetta_cutaway.cpp) and how they are drawn
+        struct CutObject
+        {
+            DrawWith::Look look = DrawWith::Look::Solid;
+            std::vector<int32_t> surfaces;
+            float gone(bool &fading) const // its furthest faded surface; fading: one of them part of the way
+            {
+                float most = 0.0f;
+                fading = false;
+                for (int32_t s : surfaces)
+                {
+                    const float a = vendetta_cutaway::amount(s);
+                    most = std::max(most, a);
+                    fading = fading || (a > 0.0f && a < 1.0f);
+                }
+                return most;
+            }
+        };
+        std::unordered_map<uint32_t, CutObject> g_cutObjects; // by object address
+        // the solid ones with a piece fading this picture, drawn again blended once the ring is drawn (drawFading)
+        struct FadingDraw
+        {
+            uint32_t object = 0;
+            bool scrolled = false, mod = false, marked = false;
+            float du = 0.0f, dv = 0.0f, matrix[16] = {}, scale[4] = {};
+            std::vector<std::pair<uint32_t, uint64_t>> slots;
+        };
+        std::vector<FadingDraw> g_fadingDraws;
+
+        constexpr uint32_t kViewMatrix = 0x258000u, kProjection = 0x258040u;
+        void gameMul(float out[16], const float A[16], const float B[16]);
+
+        // A draw's matrix against the camera's (view x projection): the same = the object's triangles lie where its file
+        // has them; else where its own middle is put (a picture card's place)
+        bool drawnInPlace(const uint8_t *rdram, const float m[16], float place[3])
+        {
+            float view[16], projection[16], camera[16];
+            std::memcpy(view, guest(rdram, kViewMatrix), 64);
+            std::memcpy(projection, guest(rdram, kProjection), 64);
+            gameMul(camera, view, projection);
+            bool same = true;
+            for (int i = 0; i < 16 && same; ++i)
+            {
+                float row = 0.0f;
+                for (int j = 0; j < 4; ++j)
+                    row = std::max(row, std::fabs(camera[(i & ~3) + j]));
+                same = std::fabs(m[i] - camera[i]) <= 1e-3f * std::max(row, 1e-3f);
+            }
+            if (same)
+                return true;
+            // place x camera = m's last row: solved for the place's x, y, z from the rows' x, y and w
+            double a[3][4];
+            const int lanes[3] = {0, 1, 3};
+            for (int r = 0; r < 3; ++r)
+            {
+                for (int c = 0; c < 3; ++c)
+                    a[r][c] = camera[4 * c + lanes[r]];
+                a[r][3] = double(m[12 + lanes[r]]) - camera[12 + lanes[r]];
+            }
+            auto det = [&](int x, int y, int z) {
+                return a[0][x] * (a[1][y] * a[2][z] - a[1][z] * a[2][y]) - a[0][y] * (a[1][x] * a[2][z] - a[1][z] * a[2][x]) +
+                       a[0][z] * (a[1][x] * a[2][y] - a[1][y] * a[2][x]);
+            };
+            const double d = det(0, 1, 2);
+            place[0] = place[1] = place[2] = 0.0f;
+            if (std::fabs(d) > 1e-12)
+            {
+                place[0] = static_cast<float>(det(3, 1, 2) / d);
+                place[1] = static_cast<float>(det(0, 3, 2) / d);
+                place[2] = static_cast<float>(det(0, 1, 3) / d);
+            }
+            return false;
+        }
+
+        // At the arena's load, its objects read: their triangles given to vendetta_cutaway.cpp, the surfaces noted
+        void buildCutaway(uint8_t *rdram)
+        {
+            g_cutObjects.clear();
+            g_fadingDraws.clear();
+            if (!vendetta_cutaway::on() || g_mode == Mode::Check)
+                return;
+            std::vector<vendetta_cutaway::Triangle> triangles;
+            std::vector<std::pair<Batch *, size_t>> from; // each one's batch and its number there
+            const uint32_t scene = Ps2FastRead32(rdram, kScenePointer);
+            const uint32_t count = scene ? std::min<uint32_t>(Ps2FastRead32(rdram, scene), 4096u) : 0u;
+            // the objects drawn as cards turned to the camera: the picture cards' entries with no animation of their own
+            std::unordered_set<int32_t> elsewhere;
+            auto entryOf = [&](uint32_t i, int32_t &id) {
+                const uint32_t entry = scene + 0x14u + 8u * i;
+                id = static_cast<int32_t>(Ps2FastRead32(rdram, entry));
+                return entry + 4u + Ps2FastRead32(rdram, entry + 4u);
+            };
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                int32_t id;
+                const uint32_t cards = entryOf(i, id);
+                if (id != -1 || !inScene(rdram, cards) || emptyPart(cards))
+                    continue;
+                const uint32_t entries = Ps2FastRead32(rdram, cards + 8u);
+                for (uint32_t k = 0; k < entries && k < 4096u; ++k)
+                {
+                    const uint32_t at = cards + 16u + 4u * k, card = at + (Ps2FastRead32(rdram, at) & ~3u);
+                    if (inScene(rdram, card) && static_cast<int32_t>(Ps2FastRead32(rdram, card + 4u)) < 0)
+                        elsewhere.insert(static_cast<int32_t>(Ps2FastRead32(rdram, card)));
+                }
+            }
+            for (uint32_t i = 0; i < count; ++i)
+            {
+                int32_t id;
+                const uint32_t object = entryOf(i, id);
+                // 2 the rope, 81-92 the ring's posts, 98 / 99 the mat's and the floor's shadow
+                if (id < 0 || id == 2 || (id >= 81 && id <= 99) || elsewhere.count(id) || !inScene(rdram, object) ||
+                    emptyPart(object) || g_cutObjects.count(object))
+                    continue;
+                const Mark *mark = nullptr;
+                if (g_current && g_current->marked)
+                    for (const Mark &k : g_current->marks)
+                        if (k.part == id)
+                            mark = &k;
+                if (mark && (mark->faces || mark->slides))
+                    continue;
+                Mesh &mesh = meshFor(rdram, object);
+                if (!mesh.ours || mesh.kernel != 0xCu || mesh.table != object + 0xB0u)
+                    continue;
+                CutObject &cut = g_cutObjects[object];
+                if (g_current && g_current->marked)
+                    cut.look = !mark || mark->blend == Mark::Blend::Solid ? DrawWith::Look::Solid
+                               : mark->blend == Mark::Blend::Glow         ? DrawWith::Look::Glow
+                                                                          : DrawWith::Look::SeeThrough;
+                else
+                {
+                    uint64_t tag;
+                    std::memcpy(&tag, guest(rdram, mesh.table), 8);
+                    if ((tag >> 47) & 0x40u) // blended; the venues' glows are their parts 60 to 79
+                        cut.look = id >= 60 && id <= 79 ? DrawWith::Look::Glow : DrawWith::Look::SeeThrough;
+                }
+                for (Batch &batch : mesh.batches)
+                {
+                    batch.surface.assign(batch.triangles(), -1);
+                    size_t number = 0;
+                    auto add = [&](uint16_t x, uint16_t y, uint16_t z) {
+                        const uint16_t corner[3] = {x, y, z};
+                        vendetta_cutaway::Triangle t;
+                        t.solid = cut.look == DrawWith::Look::Solid;
+                        for (int c = 0; c < 3; ++c)
+                            std::copy(batch.vertices[corner[c]].pos, batch.vertices[corner[c]].pos + 3, t.p[c]);
+                        if (x != y && y != z && x != z)
+                        {
+                            triangles.push_back(t);
+                            from.emplace_back(&batch, number);
+                        }
+                        ++number;
+                    };
+                    size_t at = 0;
+                    for (uint16_t length : batch.lengths)
+                    {
+                        for (int t = 0; t + 2 < length; ++t)
+                            add(batch.strips[at + t], batch.strips[at + t + 1], batch.strips[at + t + 2]);
+                        at += length;
+                    }
+                    for (size_t k = 0; k + 2 < batch.loose.size(); k += 3)
+                        add(batch.loose[k], batch.loose[k + 1], batch.loose[k + 2]);
+                }
+            }
+            std::vector<int32_t> surfaceOf;
+            vendetta_cutaway::build(triangles, surfaceOf);
+            for (size_t i = 0; i < surfaceOf.size(); ++i)
+                from[i].first->surface[from[i].second] = surfaceOf[i];
+            for (auto &[object, cut] : g_cutObjects)
+            {
+                for (const Batch &batch : g_meshes[object].batches)
+                    cut.surfaces.insert(cut.surfaces.end(), batch.surface.begin(), batch.surface.end());
+                std::sort(cut.surfaces.begin(), cut.surfaces.end());
+                cut.surfaces.erase(std::unique(cut.surfaces.begin(), cut.surfaces.end()), cut.surfaces.end());
+            }
+        }
+
+        // A picture card at its place: it goes with the hidden piece it stands on. A card's own middle can be far from what
+        // is drawn (the Dragon House's flames are 50 above theirs), so its lowest point is looked at too. A light's beam has
+        // its top in the light: it goes with one that a cell match takes out
+        bool cardHidden(uint8_t *rdram, uint32_t object, const float at[3])
+        {
+            if (vendetta_cutaway::placeHidden(at[0], at[1], at[2]))
+                return true;
+            const Mesh &mesh = meshFor(rdram, object);
+            if (!mesh.ours)
+                return false;
+            float lowest = 1e9f, highest = -1e9f;
+            for (const Batch &batch : mesh.batches)
+                for (const auto &v : batch.vertices)
+                    lowest = std::min(lowest, v.pos[1]), highest = std::max(highest, v.pos[1]);
+            return lowest < 1e8f && (vendetta_cutaway::placeHidden(at[0], at[1] + lowest, at[2]) ||
+                                     vendetta_cutaway::atLowLight(at[0], at[1] + highest, at[2]));
+        }
+
         // Writes the draw's values into the object as the game does (+0xD0 the matrix, then + 0x110 the colour or
         // the shadow matrix, + 0x120 the scroll), then draws it ourselves. False: the game's routine draws it.
         bool tryDraw(uint8_t *rdram, R5900Context *ctx, Call call)
@@ -1682,7 +1944,31 @@ namespace vendetta_arenas
             const bool mod = modOnly(); // a mod's arena: always ours (the game's would draw its stand-in: nothing)
             if (mod && (object == 0u || emptyPart(object)))
                 return true; // a part the arena's routine asks for and the mod hasn't: skipped (the game would draw address 0)
-            if ((g_mode == Mode::Off && !mod) || !inScene(rdram, object))
+            // what is in the camera's way: a game arena's object is drawn by our code too while a piece of it is hidden or
+            // fading (the same triangles, its other pieces as the game draws them); a card goes with what it stands on
+            DrawWith with;
+            bool cut = false, fading = false;
+            if (call != Call::Shadow && vendetta_cutaway::any() && inScene(rdram, object))
+            {
+                float matrix[16], place[3] = {};
+                std::memcpy(matrix, guest(rdram, getRegU32(ctx, 5)), 64);
+                const auto found = g_cutObjects.find(object);
+                // (a card standing in the very middle, the camera straight on, has the camera's own matrix too: it isn't one
+                // of the pieces that lie where the file has them)
+                if (!drawnInPlace(rdram, matrix, place) || found == g_cutObjects.end())
+                {
+                    if (cardHidden(rdram, object, place))
+                        return true;
+                }
+                else
+                {
+                    cut = found->second.gone(fading) > 0.0f;
+                    with.cut = cut;
+                    with.look = found->second.look;
+                    with.gameTextures = !mod && g_mode == Mode::Off;
+                }
+            }
+            if ((g_mode == Mode::Off && !mod && !cut) || !inScene(rdram, object))
                 return false;
             if (!g_gameIds.empty() && !mod)
             {
@@ -1706,7 +1992,7 @@ namespace vendetta_arenas
             }
             if (g_mode == Mode::Check && !mod)
                 return false; // the game's draw (checkDraw compares)
-            if (!mod && !oursNow())
+            if (!mod && !cut && !oursNow())
             {
                 ++g_stats.gameObjects;
                 return false;
@@ -1721,7 +2007,17 @@ namespace vendetta_arenas
             }
             const bool scrolled = call == Call::Scrolled;
             for (uint32_t i = 0; i < g_stress; ++i)
-                drawOurs(rdram, mesh, scrolled, scrolled ? ctx->f[12] : 0.0f, scrolled ? ctx->f[13] : 0.0f, nullptr, mod);
+                drawOurs(rdram, mesh, scrolled, scrolled ? ctx->f[12] : 0.0f, scrolled ? ctx->f[13] : 0.0f, cut ? &with : nullptr, mod);
+            if (cut && fading && with.look == DrawWith::Look::Solid)
+            {
+                FadingDraw f;
+                f.object = object;
+                f.mod = mod;
+                f.scrolled = scrolled;
+                f.du = scrolled ? ctx->f[12] : 0.0f;
+                f.dv = scrolled ? ctx->f[13] : 0.0f;
+                g_fadingDraws.push_back(std::move(f));
+            }
             logStats();
             return true;
         }
@@ -2076,6 +2372,26 @@ namespace vendetta_arenas
                     slots.emplace_back(object + 0x120u + 16u * slot, tex0); // VU 0x40 + slot
                 with.slots = &slots;
                 setState(k);
+                // a piece of it in the camera's way (vendetta_cutaway.cpp)
+                bool fading = false;
+                if (const auto cut = g_cutObjects.find(object); cut != g_cutObjects.end() && vendetta_cutaway::any())
+                {
+                    with.cut = cut->second.gone(fading) > 0.0f;
+                    with.look = cut->second.look;
+                    if (fading && with.look == DrawWith::Look::Solid)
+                    {
+                        FadingDraw f;
+                        f.object = object;
+                        f.mod = f.marked = true;
+                        f.scrolled = k.scrolls;
+                        f.du = k.counter[0];
+                        f.dv = k.counter[1];
+                        std::copy(matrix, matrix + 16, f.matrix);
+                        std::copy(colour, colour + 4, f.scale);
+                        f.slots = slots;
+                        g_fadingDraws.push_back(std::move(f));
+                    }
+                }
                 drawOurs(rdram, mesh, k.scrolls, k.counter[0], k.counter[1], &with, true); // a mod arena's marked part
                 if (g_markCollecting)
                     g_markOursPart.resize(g_markOurs.size(), k.part);
@@ -2112,6 +2428,8 @@ namespace vendetta_arenas
                     continue;
                 for (MarkCopy &c : k.copies)
                 {
+                    const uint32_t standing = vendetta_cutaway::any() ? markObject(rdram, k) : 0u;
+                    const bool gone = standing && cardHidden(rdram, standing, c.at); // with what it stands on
                     float card[16], matrix[16];
                     gameTurnY(heading, card);
                     card[12] = c.at[0];
@@ -2125,6 +2443,8 @@ namespace vendetta_arenas
                         patched.emplace_back(f.slot, flipTex0(f, c.clock));
                         c.clock = flipOn(f, c.clock, step);
                     }
+                    if (gone)
+                        continue;
                     drawPiece(k, matrix, patched);
                 }
             }
@@ -2227,6 +2547,9 @@ namespace vendetta_arenas
         void arenaPass(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             g_sceneryTap = false;
+            g_fadingDraws.clear();
+            if (g_mode != Mode::Check)
+                vendetta_cutaway::update(rdram);
             if (g_current && g_current->marked)
             {
                 if (markCheck())
@@ -2235,6 +2558,65 @@ namespace vendetta_arenas
                 g_markStep = ctx->f[12];
             }
             g_originalArenaPass(rdram, ctx, runtime);
+        }
+
+        constexpr uint32_t kCrowdDraw = 0x197830u; // FUN_00197830: the 3-D crowd's draw, after its step (FUN_00197428)
+        PS2Runtime::RecompiledFunction g_originalCrowdDraw = nullptr;
+
+        // The crowd's people on a hidden piece: not on the screen (a person's + 0x68 = -1, which the step sets afresh every
+        // picture), so the game doesn't draw them
+        void crowdDraw(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+        {
+            if (vendetta_cutaway::any())
+            {
+                uint8_t *people = vendetta_store::host(kCrowd);
+                uint32_t count;
+                std::memcpy(&count, people + 8, 4);
+                for (uint32_t i = 0; i < count && 0x10u + 0x70u * (i + 1u) <= kCrowdBytes; ++i)
+                {
+                    uint8_t *person = people + 0x10u + 0x70u * i;
+                    float at[3];
+                    std::memcpy(at, person + 0x40, 12);
+                    if (vendetta_cutaway::placeHidden(at[0], at[1], at[2]))
+                        std::memset(person + 0x68, 0xFF, 2);
+                }
+            }
+            g_originalCrowdDraw(rdram, ctx, runtime);
+        }
+
+        // The pieces fading this picture (a wall, a beam), blended over the arena, the fighters and the ring, their depth
+        // tested and not written
+        void drawFadingPieces(uint8_t *rdram)
+        {
+            if (g_fadingDraws.empty())
+                return;
+            Packet state;
+            state.ad(0x48u, 0x5001Bull);       // TEST_2: the alpha test, the depth test
+            state.ad(0x43u, 0x44ull);          // ALPHA_2: blended by the source's alpha
+            state.ad(0x09u, 0ull);             // CLAMP_2: repeat
+            state.ad(0x15u, 0x60ull);          // TEX1_2: linear
+            state.ad(0x4Fu, 0x100000080ull);   // ZBUF_2: not written
+            send(state);
+            for (const FadingDraw &f : g_fadingDraws)
+            {
+                DrawWith with;
+                with.abe = 1;
+                with.cut = with.fading = true;
+                with.gameTextures = !f.mod && g_mode == Mode::Off;
+                if (f.marked)
+                {
+                    with.matrix = f.matrix;
+                    with.scale = f.scale;
+                    with.slots = &f.slots;
+                }
+                drawOurs(rdram, meshFor(rdram, f.object), f.scrolled, f.du, f.dv, &with, f.mod);
+            }
+            // the state as the ring left it
+            state.ad(0x4Fu, 0x100000080ull);
+            state.ad(0x48u, 0ull);
+            state.ad(0x43u, 0x44ull);
+            send(state);
+            g_fadingDraws.clear();
         }
 
         // A scenery draw of the venue's routine for a marked arena: nothing (the first of a picture draws the marked
@@ -2753,6 +3135,11 @@ namespace vendetta_arenas
                 const uint32_t bytes = (Ps2FastRead32(rdram, p + 4u) >> 4) * 16u;
                 nameSheets(guest(rdram, start), std::min<uint32_t>(bytes, 0x100000u));
             }
+            if (getRegU32(ctx, 31) == kUploadFromArena && g_mode == Mode::Off && !g_current)
+            {
+                g_meshes.clear(); // a game arena the game draws: its objects read for what is in the camera's way
+                buildCutaway(rdram);
+            }
             if (getRegU32(ctx, 31) == kUploadFromArena && (g_mode != Mode::Off || g_current))
             {
                 const uint32_t p = getRegU32(ctx, 4);
@@ -2781,6 +3168,7 @@ namespace vendetta_arenas
                 else
                     replayUploads(guest(rdram, start), std::min<uint32_t>(bytes, 0x100000u));
                 prepareArena(rdram);
+                buildCutaway(rdram);
                 std::cerr << "[arenas] venue " << Ps2FastRead32(rdram, kVenue) << ": its textures read ("
                           << std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()
                           << " ms); our code draws it" << std::endl;
@@ -5069,7 +5457,7 @@ namespace vendetta_arenas
         findModArenas();
         const char *value = std::getenv("VENDETTA_ARENADRAW");
         const bool off = !value || !*value || std::string(value) == "0";
-        if (off && g_modArenas.empty())
+        if (off && g_modArenas.empty() && !vendetta_cutaway::on())
             return;
         if (!g_modArenas.empty() && (g_originalPicture = runtime.lookupFunction(kPicture)) != nullptr)
             runtime.replaceFunction(kPicture, picture);
@@ -5161,6 +5549,8 @@ namespace vendetta_arenas
         // installed before the wrestlers' draw, which hooks the same routine and passes the arena's calls on to this one
         runtime.replaceFunction(kDrawPart, drawPartHook);
         runtime.replaceFunction(kUpload, upload);
+        if (vendetta_cutaway::on() && (g_originalCrowdDraw = runtime.lookupFunction(kCrowdDraw)) != nullptr)
+            runtime.replaceFunction(kCrowdDraw, crowdDraw);
         if (g_log && (g_originalIntros = runtime.lookupFunction(kIntros)) != nullptr)
             runtime.replaceFunction(kIntros, intros);
         if (g_mode == Mode::Off)
@@ -5176,5 +5566,7 @@ namespace vendetta_arenas
                   << ")" << std::endl;
     }
 }
+
+void vendetta_arenas::drawFading(uint8_t *rdram) { drawFadingPieces(rdram); }
 
 void installVendettaArenas(PS2Runtime &runtime) { vendetta_arenas::install(runtime); }

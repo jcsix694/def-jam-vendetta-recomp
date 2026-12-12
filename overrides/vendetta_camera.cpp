@@ -128,6 +128,7 @@ namespace vendetta_camera
     uint32_t g_padDirections[4] = {}, g_turnedHeld[4] = {};
     bool g_turned[4] = {};
     std::atomic<int64_t> g_fightCameraAt{0};       // when the fight camera last ran (steady clock, ms)
+    std::atomic<bool> g_ranSince{false};           // it ran since fightCameraRan was last asked
     bool g_verify = false;
     bool g_ownCamera = false; // the default style: the game's own routine, except while a cage's team member waits outside
     PS2Runtime::RecompiledFunction g_original = nullptr;
@@ -898,6 +899,7 @@ namespace vendetta_camera
     void replacement(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         g_fightCameraAt.store(nowMs());
+        g_ranSince.store(true);
         followFile(rdram);
         if (g_verify)
         {
@@ -1177,6 +1179,8 @@ namespace vendetta_camera
 }
 
 int vendetta_camera::style() { return g_style; }
+
+bool vendetta_camera::fightCameraRan() { return g_ranSince.exchange(false); }
 
 void vendetta_camera::chooseStyle(uint8_t *rdram, int style, bool save)
 {
