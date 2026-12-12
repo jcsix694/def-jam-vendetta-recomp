@@ -478,8 +478,14 @@ namespace vendetta_camera
     // own cameras (a move's close-up) it carries on from where that one left the camera; the view 33 degrees tall (No
     // Mercy's guPerspective; the game's is 30, put back before each match picture, so its own cameras keep theirs).
     // A cage or Hell in a Cell (No Mercy's cage is climbed, never stood on): the eye lifted by how far the lowest
-    // followed wrestler stands above the mat, and the height between them counts as the box's width, so the camera
-    // rises with a match on the cell's roof.
+    // followed wrestler stands above the mat (the whole ring's target with it), and the height between them counts as
+    // the box's width, so the camera rises with a match on the cell's roof.
+    // Wrestlers on different levels there (one climbing or on top, another below: climbing(), onRoof(), or a body still
+    // high in the air off it; a lift or the turnbuckle isn't): the wide camera would cut off the one up high and, the two
+    // far apart, turn to the whole ring's floor. So from the first step up (levelsGoal): never the whole ring; the camera
+    // as near as keeps everyone whole in the picture, the one below clear of the HUD; its look down eased to the level
+    // one (12 degrees, the game's: from higher up the cell's roof hides who is under it) with the height between them.
+    // Everyone on one level is the wide camera alone.
     namespace nomercy
     {
         constexpr float kUnit = 90.0f / 10.5f;           // No Mercy's units in one of Vendetta's, by the wrestlers' size
@@ -489,13 +495,15 @@ namespace vendetta_camera
         constexpr float kEase = 0.0513167f;              // 1 - 0.9^0.5: its 10% a picture at 30 a second, at 60
         constexpr float kViewTall = 33.0f;               // No Mercy's view, degrees tall
         constexpr float kGameView = 30.0f;               // the game's
-        constexpr float kMatPelvis = 10.5f + 11.71f;     // Vendetta: a standing pelvis on the mat
+        constexpr float kMat = 10.5f;                    // Vendetta: the mat
+        constexpr float kMatPelvis = kMat + 11.71f;      // a standing pelvis on it
         constexpr uint32_t kMatchCamera = 0x1037A0u;     // FUN_001037a0: the match camera, every match picture
 
         struct State
         {
             bool live = false;
             float zoom = 16.0f;
+            float view = kViewTall; // degrees tall (wider only on different levels, short of room)
             float cur[6] = {};  // eye x, y, z, target x, y, z (No Mercy's units, the frame)
             float goal[6] = {};
             int64_t at = 0;     // when it last ran (ms)
@@ -505,6 +513,54 @@ namespace vendetta_camera
         bool g_log = false;         // VENDETTA_CAMERALOG=1: a line a second (the zoom, the eye and target)
         int64_t g_loggedAt = 0;
 
+        // on different levels (Vendetta's units; of the picture's half height: 1 = its edge)
+        constexpr float kLevelsAll = 10.0f;    // the height between them where everyone is kept in the picture, all of it
+        constexpr float kLevelsFlat = 36.0f;   // the height between them where the look down is the level one
+        constexpr float kLevelsTilt = 12.0f;   // the level look down, degrees
+        constexpr float kLevelsTop = 0.90f;    // the highest head at most this far up the picture
+        constexpr float kLevelsBottom = 0.66f; // the lowest feet at most this far down it (the HUD starts about 0.6 down)
+        constexpr float kLevelsWider = 1.8f;   // short of room: the view at most this many times wider
+        constexpr float kLevelsSide = 0.92f;   // of the picture's half width (4:3: the match's narrowest picture)
+        constexpr float kLevelsUnder = 6.0f;   // the look down with the one below behind the cell: seen under its roof
+        constexpr float kLevelsRoof = 48.0f;   // a cell's wall climbed: the eye at most this high, under the roof's trusses
+        constexpr float kInTheAir = 45.0f;     // hips above this are off the cage or the roof still (no lift gets there)
+
+        /// The corner camera's room in an arena: how far out along its +x and +z it can stand before a wall (9 short of
+        /// it), the level look down, degrees, and the farthest from its target: higher and nearer where that corner has a
+        /// balcony to look over (The Dragon House, The Bounty Club under its low ceiling) and pillars (Sanctuary). The
+        /// game's twelve, measured from their models; any other (a mod's) the nearest walls of most of them.
+        struct Room
+        {
+            float x, z, tilt = kLevelsTilt, farthest = 1000.0f;
+        };
+        Room roomFor(uint8_t *rdram)
+        {
+            constexpr uint32_t kVenue = 0x296600u; // the renderer's venue
+            constexpr float kOpen = 320.0f;
+            static constexpr Room kRooms[12] = {
+                {127.0f, kOpen, 16.0f, 105.0f},  // The Bounty Club
+                {kOpen, kOpen},                  // The Junkyard
+                {kOpen, 184.0f},                 // The Warehouse
+                {kOpen, kOpen},                  // Grimeyville
+                {166.0f, kOpen, 30.0f, 185.0f},  // The Dragon House
+                {kOpen, kOpen},                  // Da Bridge
+                {163.0f, kOpen},                 // Club Luda
+                {163.0f, kOpen},                 // The Face Club
+                {163.0f, kOpen},                 // The Face Club After Hours
+                {190.0f, 178.0f, 26.0f, 135.0f}, // Sanctuary
+                {197.0f, kOpen},                 // Def Jam
+                {287.0f, kOpen},                 // Def Jam Vendetta
+            };
+            const uint32_t venue = Ps2FastRead32(rdram, kVenue);
+            return venue < 12u ? kRooms[venue] : Room{163.0f, 178.0f};
+        }
+
+        float smooth(float v, float from, float to)
+        {
+            const float s = std::clamp((v - from) / (to - from), 0.0f, 1.0f);
+            return s * s * (3.0f - 2.0f * s);
+        }
+
         void ease(float &cur, float goal)
         {
             if (std::fabs(cur - goal) * 0.1f >= 0.1f)
@@ -513,8 +569,9 @@ namespace vendetta_camera
                 cur = goal;
         }
 
-        // The wide camera's goal (FUN_800e3df0, the rings' numbers)
-        void wideGoal(const V3 *p, int count, bool tall, bool cut, float lift, float out[6])
+        // The wide camera's goal (FUN_800e3df0, the rings' numbers). On different levels never the whole ring, and no
+        // holds (levelsGoal has its own)
+        void wideGoal(const V3 *p, int count, bool tall, bool cut, float lift, bool levels, float out[6])
         {
             V3 lo = p[0], hi = p[0];
             float sumY = 0.0f;
@@ -530,9 +587,9 @@ namespace vendetta_camera
             if (tall)
                 size = std::max(size, hi.y - lo.y);
             float zoom = size * 0.01f;
-            if (zoom >= 9.0f && z >= place(-280.0f))
+            if (zoom >= 9.0f && z >= place(-280.0f) && !levels)
             {
-                avgY = 150.0f;
+                avgY = 150.0f + lift;
                 zoom = 14.0f;
                 x = z = 0.0f;
             }
@@ -543,12 +600,141 @@ namespace vendetta_camera
             // the holds: the goal kept while the eye moves under 80 and the target under 40
             const bool eyeStill = std::sqrt((cur[0] - x) * (cur[0] - x) + (cur[2] - eyeZ) * (cur[2] - eyeZ)) < 80.0f;
             const bool aimStill = std::sqrt((cur[3] - x) * (cur[3] - x) + (cur[5] - z) * (cur[5] - z)) < 40.0f;
-            if (cut || !(eyeStill && aimStill))
+            if (cut || levels || !(eyeStill && aimStill))
                 out[0] = x, out[1] = eyeY, out[2] = eyeZ, out[3] = x, out[5] = z;
             else
                 out[0] = goal[0], out[1] = goal[1], out[2] = goal[2], out[3] = goal[3], out[5] = goal[5];
             const float aimY = avgY - g_state.zoom * 10.0f;
-            out[4] = !cut && std::fabs(cur[4] - aimY) < 40.0f ? goal[4] : aimY;
+            out[4] = !cut && !levels && std::fabs(cur[4] - aimY) < 40.0f ? goal[4] : aimY;
+        }
+
+        /// Wrestlers on different levels: the wide camera's goal (No Mercy's units, the frame) made to keep every one of
+        /// them in the picture. hips: theirs, the frame, Vendetta's units; high: who is up; rise: the height between them;
+        /// cell: a cell match; facing: the style's direction, degrees.
+        void levelsGoal(uint8_t *rdram, const V3 *hips, const bool *high, int count, float rise, bool cell, float facing, bool cut,
+                        float out[6], float &view)
+        {
+            const float all = smooth(rise, 0.0f, kLevelsAll), flat = smooth(rise, kLevelsAll, kLevelsFlat);
+            V3 eye{out[0] / kUnit, out[1] / kUnit, out[2] / kUnit}, aim{out[3] / kUnit, out[4] / kUnit, out[5] / kUnit};
+            const V3 back{eye.x - aim.x, eye.y - aim.y, eye.z - aim.z};
+            const float wideDistance = length(back);
+            const float wideTilt = std::atan2(back.y, std::sqrt(back.x * back.x + back.z * back.z));
+            float farthest = 0.0f; // the one below farthest behind the ring's middle
+            for (int i = 0; i < count; ++i)
+                if (!high[i])
+                    farthest = std::max(farthest, -hips[i].z);
+            const Room room = facing == 0.0f ? Room{0.0f, 0.0f} : roomFor(rdram);
+            float level = room.tilt;
+            if (cell && level > kLevelsUnder && level <= kLevelsTilt)
+                level += (kLevelsUnder - level) * smooth(farthest, 40.0f, 65.0f);
+            float tilt = wideTilt + (level / 180.0f * kPi - wideTilt) * flat;
+            const float highest = cell ? kLevelsRoof + 8.0f * flat + 200.0f * smooth(flat, 0.7f, 1.0f) : 1e9f; // (off as the climber gets to the roof)
+            float s = std::sin(tilt), c = std::cos(tilt);
+
+            // every body's corners from the wide camera's target: across, up the picture and away from the camera
+            struct Corner
+            {
+                float across, up, away;
+            } top[4], bottom[4];
+            const auto seenAt = [&](float down) {
+                s = std::sin(down), c = std::cos(down);
+                for (int i = 0; i < count; ++i)
+                {
+                    const float x = hips[i].x - aim.x, z = hips[i].z - aim.z;
+                    const float head = hips[i].y + (high[i] ? 13.0f : 11.0f) - aim.y; // (a climber's arms are up)
+                    const float feet = std::max(0.0f, hips[i].y - 12.0f) - aim.y;
+                    top[i] = {x, head * c - z * s, -head * s - z * c};
+                    bottom[i] = {x, feet * c - z * s, -feet * s - z * c};
+                }
+            };
+            seenAt(tilt);
+            const float half = degTan(kViewTall * 0.5f);
+            constexpr float kBody = 6.0f; // half a body's width
+
+            // the nearest that holds them all (for a head and a pair of feet, for a left and a right side), the view
+            // `wider` times No Mercy's
+            const auto nearestAt = [&](float wider) {
+                const float up = half * wider * kLevelsTop, down = half * wider * kLevelsBottom;
+                const float side = half * wider * 4.0f / 3.0f * kLevelsSide;
+                float nearest = 1.0f;
+                for (int i = 0; i < count; ++i)
+                    for (int k = 0; k < count; ++k)
+                    {
+                        nearest = std::max(nearest, (top[i].up - bottom[k].up - up * top[i].away - down * bottom[k].away) / (up + down));
+                        for (const Corner &a : {top[i], bottom[i]})
+                            for (const Corner &b : {top[k], bottom[k]})
+                                nearest = std::max(nearest, (a.across - b.across + 2.0f * kBody - side * (a.away + b.away)) / (2.0f * side));
+                    }
+                return nearest;
+            };
+            float nearest = nearestAt(1.0f);
+            float distance = nearest + std::max(0.0f, wideDistance - nearest) * (1.0f - flat);
+            distance = std::min(distance, room.farthest);
+
+            // where the picture's middle may be at that distance, and there the nearest to the wide camera's; from a corner
+            // nearer where a wall of the arena's is in the way, and the view then as much wider as holds them all
+            const float faceSin = std::sin(facing / 180.0f * kPi), faceCos = std::cos(facing / 180.0f * kPi);
+            float wider = 1.0f;
+            V3 newAim{}, newEye{};
+            for (int pass = 0; pass < 12; ++pass)
+            {
+                wider = 1.0f;
+                if (distance < nearest)
+                {
+                    float enough = kLevelsWider;
+                    for (int step = 0; step < 12; ++step)
+                    {
+                        const float middle = (wider + enough) * 0.5f;
+                        (nearestAt(middle) <= distance ? enough : wider) = middle;
+                    }
+                    wider = enough;
+                }
+                const float up = half * wider * kLevelsTop, down = half * wider * kLevelsBottom;
+                const float side = half * wider * 4.0f / 3.0f * kLevelsSide;
+                float upFrom = -1e9f, upTo = 1e9f, acrossFrom = -1e9f, acrossTo = 1e9f;
+                for (int i = 0; i < count; ++i)
+                {
+                    upFrom = std::max(upFrom, top[i].up - up * (distance + top[i].away));
+                    upTo = std::min(upTo, bottom[i].up + down * (distance + bottom[i].away));
+                    for (const Corner &a : {top[i], bottom[i]})
+                    {
+                        acrossFrom = std::max(acrossFrom, a.across + kBody - side * (distance + a.away));
+                        acrossTo = std::min(acrossTo, a.across - kBody + side * (distance + a.away));
+                    }
+                }
+                const float v = upFrom >= upTo ? upFrom : std::clamp(0.0f, upFrom, upTo);
+                const float u = acrossFrom >= acrossTo ? (acrossFrom + acrossTo) * 0.5f : std::clamp(0.0f, acrossFrom, acrossTo);
+                newAim = {aim.x + u, aim.y + v * c, aim.z - v * s};
+                newEye = {newAim.x, newAim.y + distance * s, newAim.z + distance * c};
+                if (newEye.y > highest + 0.5f && tilt > 0.0f)
+                {
+                    tilt = std::max(0.0f, tilt - (newEye.y - highest) / distance);
+                    seenAt(tilt);
+                    nearest = nearestAt(1.0f);
+                    distance = std::min(std::max(distance, nearest), room.farthest);
+                    continue;
+                }
+                if (facing == 0.0f)
+                    break;
+                const V3 world = turned(newEye, faceSin, faceCos);
+                const float over = std::max(world.x - room.x, world.z - room.z);
+                if (over <= 0.1f || distance <= 60.0f)
+                    break;
+                distance = std::max(60.0f, distance - over / (c * std::max(faceSin, faceCos)));
+            }
+            const float made[6] = {newEye.x * kUnit, newEye.y * kUnit, newEye.z * kUnit,
+                                   newAim.x * kUnit, newAim.y * kUnit, newAim.z * kUnit};
+            for (int k = 0; k < 6; ++k)
+                out[k] += (made[k] - out[k]) * all;
+            view = kViewTall + (std::atan(half * wider) * 360.0f / kPi - kViewTall) * all;
+
+            // small moves (a stance's sway) leave the camera still
+            const float *goal = g_state.goal;
+            const auto apart = [&](int k) {
+                return length({out[k] - goal[k], out[k + 1] - goal[k + 1], out[k + 2] - goal[k + 2]}) / kUnit;
+            };
+            if (!cut && apart(0) < 2.5f && apart(3) < 1.5f)
+                std::copy(goal, goal + 6, out);
         }
 
         /// No Mercy's camera for this picture, from the style's direction (facing, degrees round the ring).
@@ -565,9 +751,11 @@ namespace vendetta_camera
 
             bool followed[4] = {};
             followedFighters(rdram, followed);
-            V3 points[4] = {};
+            const bool cage = vendetta_cage::cageMatch(rdram) || vendetta_cell::cellMatch(rdram);
+            V3 points[4] = {}, hipsAt[4] = {};
+            bool high[4] = {};
             int count = 0;
-            float lowest = 1e9f;
+            float lowest = 1e9f, levelLow = 1e9f, levelHigh = 0.0f; // (the levels: above a standing one on the mat)
             for (uint32_t i = 0; i < 4u; ++i)
             {
                 if (!followed[i])
@@ -577,11 +765,18 @@ namespace vendetta_camera
                 lowest = std::min(lowest, hips.y);
                 const V3 p = toFrame(hips);
                 points[count] = {p.x * kUnit, p.y * kUnit, p.z * kUnit};
+                hipsAt[count] = p;
+                const bool roof = cage && vendetta_cell::onRoof(rdram, f); // (all there on one level, whatever their pose)
+                high[count] = roof || (cage && (vendetta_cage::climbing(rdram, f) || hips.y > kInTheAir));
+                const float level = roof ? vendetta_cell::roofHeight() - kMat : high[count] ? std::max(0.0f, hips.y - kMatPelvis) : 0.0f;
+                levelLow = std::min(levelLow, level);
+                levelHigh = std::max(levelHigh, level);
                 ++count;
             }
             if (count == 0)
                 return;
-            const bool cage = vendetta_cage::cageMatch(rdram) || vendetta_cell::cellMatch(rdram);
+            const float rise = levelHigh - levelLow;
+            const bool levels = rise > 0.0f;
             const float lift = cage ? std::max(0.0f, lowest - kMatPelvis) * kUnit : 0.0f;
 
             // the game's own camera since the last picture (a move's close-up): carry on from where it left the camera
@@ -597,8 +792,11 @@ namespace vendetta_camera
                 std::copy(values, values + 6, g_state.cur);
             }
 
-            float next[6];
-            wideGoal(points, count, cage, cut, lift, next);
+            float next[6], view = kViewTall;
+            wideGoal(points, count, cage, cut, lift, levels, next);
+            if (levels)
+                levelsGoal(rdram, hipsAt, high, count, rise, vendetta_cell::cellMatch(rdram), facing, cut, next, view);
+            g_state.view = cut ? view : g_state.view + (view - g_state.view) * kEase;
             std::copy(next, next + 6, g_state.goal);
             for (int k = 0; k < 6; ++k)
             {
@@ -615,8 +813,10 @@ namespace vendetta_camera
                 const float *e = g_state.cur;
                 std::cerr << "[camera] nomercy followed " << count << " zoom " << g_state.zoom
                           << " eye " << e[0] / kUnit << "," << e[1] / kUnit << "," << e[2] / kUnit << " target " << e[3] / kUnit
-                          << "," << e[4] / kUnit << "," << e[5] / kUnit << (cut ? " cut" : "") << (lift > 0.0f ? " lifted" : "")
-                          << std::endl;
+                          << "," << e[4] / kUnit << "," << e[5] / kUnit << (cut ? " cut" : "") << (lift > 0.0f ? " lifted" : "");
+                if (levels)
+                    std::cerr << " levels " << rise << " view " << g_state.view;
+                std::cerr << std::endl;
             }
 
             // into the game's camera
@@ -644,7 +844,7 @@ namespace vendetta_camera
             writeF(rdram, kCamera + 16u, dir.y);
             writeF(rdram, kCamera + 20u, dir.z);
             Ps2FastWrite32(rdram, kCameraRoll, Ps2FastRead32(rdram, kRoll));
-            writeF(rdram, kFov, kViewTall);
+            writeF(rdram, kFov, g_state.view);
             g_viewChanged = true;
             Ps2FastWrite16(rdram, kFlags, static_cast<uint16_t>(flags & 0xFFF8u));
         }
