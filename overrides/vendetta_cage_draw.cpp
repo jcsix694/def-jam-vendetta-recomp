@@ -780,6 +780,7 @@ namespace vendetta_cage_draw
     }
 
     uint32_t g_polygons = 0;
+    float g_arenaColour[2][3] = {{128.0f, 128.0f, 128.0f}, {128.0f, 128.0f, 128.0f}}; // the cage's, the cell's (setArenaColours)
 
     void sendPiece(Packet &packet, const Piece &piece, const float colour[3], int alpha)
     {
@@ -1230,8 +1231,9 @@ namespace vendetta_cage_draw
                 nearCam *= std::clamp((-off[p.side] - 1.5f) / (kInsideNear - 1.5f), 0.0f, 1.0f);
             return static_cast<int>(a * (1.0f - (1.0f - nearCam) * g_insideFade));
         };
-        const float c[3] = {128.0f * readF(rdram, kArenaColour), 128.0f * readF(rdram, kArenaColour + 4u),
-                            128.0f * readF(rdram, kArenaColour + 8u)};
+        const float *const own = g_arenaColour[g_cell ? 1 : 0]; // the arena's own colour for it (128 as it is)
+        const float c[3] = {own[0] * readF(rdram, kArenaColour), own[1] * readF(rdram, kArenaColour + 4u),
+                            own[2] * readF(rdram, kArenaColour + 8u)};
 
         Packet packet;
         packet.ad(0x48u, 0x5001Bull);   // TEST_2: the alpha test (the mesh's holes), the depth test
@@ -1326,7 +1328,8 @@ namespace vendetta_cage_draw
         {
             g_toldMatch = true;
             std::cerr << (g_cell ? "[cell] the cell's" : "[cage] the cage's") << " first picture: " << g_polygons << " polygons ("
-                      << g_cutPieces << " of them cut from long ones), " << packet.q.size() * 8u << " bytes" << std::endl;
+                      << g_cutPieces << " of them cut from long ones), " << packet.q.size() * 8u << " bytes, colour "
+                      << c[0] << ' ' << c[1] << ' ' << c[2] << std::endl;
         }
         // VENDETTA_CUTLOG=1: every 300 pictures the long triangles' cutting (this picture's, and the most in one)
         static const bool cutLog = std::getenv("VENDETTA_CUTLOG") && *std::getenv("VENDETTA_CUTLOG") != '0';
@@ -1471,6 +1474,15 @@ void vendetta_cage::drawCage(uint8_t *rdram, PS2Runtime &runtime)
 {
     vendetta_cage_draw::g_runtime = &runtime;
     vendetta_cage_draw::draw(rdram);
+}
+
+void vendetta_cage::setArenaColours(const float *cage, const float *cell)
+{
+    using namespace vendetta_cage_draw;
+    const float *const given[2] = {cage, cell};
+    for (int k = 0; k < 2; ++k)
+        for (int i = 0; i < 3; ++i)
+            g_arenaColour[k][i] = given[k] ? given[k][i] : 128.0f;
 }
 
 void vendetta_cage::prepareDraw(uint8_t *rdram, PS2Runtime &runtime)

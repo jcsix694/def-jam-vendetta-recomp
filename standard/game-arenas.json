@@ -1,0 +1,10 @@
+{
+  "THE BOUNTY CLUB": { "cage": { "colour": [124, 109, 132] }, "cell": { "colour": [124, 109, 132] } },
+  "THE WAREHOUSE": { "cage": { "colour": [112, 101, 80] }, "cell": { "colour": [112, 101, 80] } },
+  "GRIMEYVILLE": { "cage": { "colour": [109, 109, 109] }, "cell": { "colour": [109, 109, 109] } },
+  "THE DRAGON HOUSE": { "cage": { "colour": [100, 87, 70] }, "cell": { "colour": [100, 87, 70] } },
+  "DA BRIDGE": { "cage": { "colour": [128, 105, 79] }, "cell": { "colour": [128, 105, 79] } },
+  "AFTER HOURS": { "cage": { "colour": [54, 73, 79] }, "cell": { "colour": [54, 73, 79] } },
+  "SANCTUARY": { "cage": { "colour": [100, 63, 41] }, "cell": { "colour": [100, 63, 41] } },
+  "DEF JAM VENDETTA": { "cage": { "colour": [75, 75, 75] }, "cell": { "colour": [75, 75, 75] } }
+}

@@ -59,6 +59,7 @@
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
 #include "runtime/gs/ps2_gs_memory.h"
+#include "vendetta_cage.h"
 #include "vendetta_cutaway.h"
 #include "vendetta_gsdraw.h"
 #include "vendetta_mods.h"
@@ -358,6 +359,11 @@ namespace vendetta_arenas
             // arena.json's "ring": the fight's ring described; none = the game's own square
             bool hasRing = false;
             vendetta_ring::Ring ring;
+            // arena.json's "lights": the light sets, made into the game's own form ("LIT "); empty = the scene's own
+            std::vector<uint8_t> lights;
+            // arena.json's "cage" and "cell": {"colour": [r, g, b]}, what their steel is multiplied by here (128 = as it is)
+            bool hasCageColour = false, hasCellColour = false;
+            float cageColour[3] = {}, cellColour[3] = {};
             // arena.json's "walls": the outside walls and extra walls on the floor; none = the game's own
             bool hasWalls = false;
             vendetta_walls::Walls walls;
@@ -4181,6 +4187,66 @@ namespace vendetta_arenas
             std::memcpy(rdram + entry, &offset, 4);
         }
 
+        // A mod arena's own lights: the loaded scene's light entry (its directory's part -2, found by everything that lights
+        // the wrestlers and the crowd: func_1A1BD0) pointed at the mod's light sets (in the store) before the set-up starts
+        // their clocks; the scene's own put back at the next set-up, if that scene is still there
+        uint32_t g_lightsEntry = 0, g_lightsOffset = 0, g_sceneLightsOffset = 0;
+
+        uint8_t *sceneHost(uint8_t *rdram, uint32_t at)
+        {
+            return at >= vendetta_store::kFixedArea ? vendetta_store::host(at) : rdram + at;
+        }
+
+        void restoreLights(uint8_t *rdram)
+        {
+            if (!g_lightsEntry)
+                return;
+            uint8_t *entry = sceneHost(rdram, g_lightsEntry);
+            uint32_t now = 0;
+            std::memcpy(&now, entry, 4);
+            if (now == g_lightsOffset)
+                std::memcpy(entry, &g_sceneLightsOffset, 4);
+            if (g_log)
+                std::cerr << "[arenas] the last arena's own lights: " << (now == g_lightsOffset ? "its scene still there, put back"
+                                                                                  : "its scene gone, nothing to put back") << std::endl;
+            g_lightsEntry = 0;
+        }
+
+        bool useLights(uint8_t *rdram, const ModArena &m, uint32_t scene)
+        {
+            if (m.lights.empty())
+                return false;
+            const uint8_t *head = sceneHost(rdram, scene);
+            uint32_t count = 0;
+            std::memcpy(&count, head, 4);
+            for (uint32_t i = 0; i < count && i < 4096u; ++i)
+            {
+                int32_t id = 0;
+                std::memcpy(&id, head + 0x14u + 8u * i, 4);
+                if (id != -2)
+                    continue;
+                std::memcpy(vendetta_store::host(vendetta_store::kArenaLights), m.lights.data(), m.lights.size());
+                g_lightsEntry = scene + 0x18u + 8u * i;
+                g_lightsOffset = vendetta_store::kArenaLights - g_lightsEntry; // self-relative
+                uint8_t *entry = sceneHost(rdram, g_lightsEntry);
+                std::memcpy(&g_sceneLightsOffset, entry, 4);
+                if (g_log)
+                {
+                    const uint8_t *own = sceneHost(rdram, g_lightsEntry + g_sceneLightsOffset);
+                    uint32_t after = 0;
+                    std::memcpy(&after, own + 4, 4);
+                    std::cerr << "[arenas] " << m.what << ": lights of " << m.lights.size() << " bytes for the scene's " << after + 8u
+                              << (after + 8u == m.lights.size() && std::memcmp(own, m.lights.data(), m.lights.size()) == 0
+                                      ? ", the same byte for byte" : ", changed") << std::endl;
+                }
+                std::memcpy(entry, &g_lightsOffset, 4);
+                return true;
+            }
+            vendetta_mods::problem() << "[arenas] " << m.what << ": its model has no lights to put its own in place of: they are "
+                                     << "left out" << std::endl;
+            return false;
+        }
+
         // The fade follows a mod's own posts: each piece's spot moved by as much as the mod moved that piece from the venue
         // it was made from (the middle of its box across the floor, the mod's file against the venue's own scene, which
         // the loader read into its buffer); an unmoved piece keeps the game's spot exactly. Put back at the next load.
@@ -4495,10 +4561,61 @@ namespace vendetta_arenas
             g_originalMatchInit(rdram, ctx, runtime);
         }
 
+        uint32_t venueNamed(std::string name);
+
+        // "cage" or "cell": {"colour": [r, g, b]}, each 0 to 255 (128 the steel's picture as it is). False: none there, or it
+        // can't be used (a mods.log line, <paramref name="where"/> naming the file).
+        bool readCageColour(const vendetta_mods::Json &json, const char *which, const std::string &where, float out[3])
+        {
+            const vendetta_mods::Json *part = json.find(which);
+            if (!part)
+                return false;
+            const vendetta_mods::Json *colour = part->isObject() ? part->find("colour") : nullptr;
+            bool ok = colour && colour->isArray() && colour->items.size() == 3u;
+            for (int i = 0; ok && i < 3; ++i)
+            {
+                const vendetta_mods::Json &v = colour->items[i];
+                ok = v.type == vendetta_mods::Json::Type::Number && v.number >= 0.0 && v.number <= 255.0;
+                out[i] = ok ? static_cast<float>(v.number) : 128.0f;
+            }
+            if (!ok)
+                vendetta_mods::problem() << "[arenas] " << where << " \"" << which << "\" needs \"colour\": [r, g, b], "
+                                         << "each 0 to 255: the " << which << " is drawn without it" << std::endl;
+            return ok;
+        }
+
+        // The game's own arenas' cage and cell colours: game\standard\game-arenas.json, {"<arena>": {"cage": {"colour":
+        // [r, g, b]}, "cell": ...}, ...}, an arena left out as it is. Read at each set-up, so a changed file shows at the
+        // next match.
+        void gameCageColours(uint32_t venue, bool has[2], float colour[2][3])
+        {
+            if (const char *v = std::getenv("VENDETTA_STANDARD"); v && *v == '0')
+                return;
+            const std::filesystem::path file = PS2Runtime::getIoPaths().elfDirectory / "standard" / "game-arenas.json";
+            std::vector<uint8_t> bytes;
+            std::error_code ec;
+            if (!std::filesystem::is_regular_file(file, ec) || !vendetta_mods::readWhole(file, bytes))
+                return;
+            vendetta_mods::Json json;
+            std::string error;
+            if (!vendetta_mods::parseJson(std::string(bytes.begin(), bytes.end()), json, error) || !json.isObject())
+            {
+                std::cerr << "[arenas] " << file.string() << " can't be read (" << error << ")" << std::endl;
+                return;
+            }
+            for (const auto &[name, arena] : json.members)
+                if (venueNamed(name) == venue && arena.isObject())
+                {
+                    has[0] = readCageColour(arena, "cage", "game-arenas.json, " + name + ":", colour[0]);
+                    has[1] = readCageColour(arena, "cell", "game-arenas.json, " + name + ":", colour[1]);
+                }
+        }
+
         void setUp(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
         {
             const uint32_t venue = getRegU32(ctx, 4);
             restoreFlyIn(rdram);
+            restoreLights(rdram);
             restoreSpots(rdram);
             for (ModArena &m : g_modArenas)
                 if (&m != g_current)
@@ -4526,12 +4643,13 @@ namespace vendetta_arenas
             }
             if (g_current && g_current->gameModel)
             {
-                // the game's own arena: the game loaded it and draws it as ever; the mod's sounds and fly-in still used
+                // the game's own arena: the game loaded it and draws it as ever; the mod's sounds, fly-in and lights still used
                 g_gameArena = g_current;
                 g_current = nullptr;
                 redirectFlyIn(rdram, *g_gameArena);
+                const bool lit = useLights(rdram, *g_gameArena, getRegU32(ctx, 5) & PS2_RAM_MASK);
                 std::cerr << "[arenas] " << g_gameArena->what << ": the game's own arena, " << venueName(g_gameArena->venue)
-                          << (g_redirectedPath != ~0u ? ", its own fly-in" : "") << std::endl;
+                          << (g_redirectedPath != ~0u ? ", its own fly-in" : "") << (lit ? ", its own lights" : "") << std::endl;
             }
             if (g_current && !loadModArena(rdram, *g_current))
                 g_current = nullptr;
@@ -4539,6 +4657,8 @@ namespace vendetta_arenas
             {
                 SET_GPR_U32(ctx, 5, g_current->sceneAt);
                 redirectFlyIn(rdram, *g_current);
+                if (useLights(rdram, *g_current, g_current->sceneAt))
+                    std::cerr << "[arenas] " << g_current->what << ": its own lights, from its arena.json" << std::endl;
                 if (venue < 12u)
                     followPosts(rdram, *g_current);
                 cornerSpots(*g_current);
@@ -4555,6 +4675,17 @@ namespace vendetta_arenas
             const ModArena *ringFrom = g_current ? g_current : g_gameArena;
             vendetta_ring::setArena(ringFrom && ringFrom->hasRing ? &ringFrom->ring : nullptr);
             vendetta_walls::setArena(ringFrom && ringFrom->hasWalls ? &ringFrom->walls : nullptr);
+            // the cage's and the cell's colour: the mod arena's own; with none, a game arena's (its model drawn by the game,
+            // a mod's or not) from the recomp's file
+            float colour[2][3];
+            bool has[2] = {false, false};
+            if (!g_current)
+                gameCageColours(g_gameArena ? g_gameArena->venue : venue, has, colour);
+            if (ringFrom && ringFrom->hasCageColour)
+                std::copy_n(ringFrom->cageColour, 3, colour[0]), has[0] = true;
+            if (ringFrom && ringFrom->hasCellColour)
+                std::copy_n(ringFrom->cellColour, 3, colour[1]), has[1] = true;
+            vendetta_cage::setArenaColours(has[0] ? colour[0] : nullptr, has[1] ? colour[1] : nullptr);
             g_originalSetUp(rdram, ctx, runtime);
         }
 
@@ -4637,6 +4768,106 @@ namespace vendetta_arenas
                                          << base << std::endl;
         }
 
+        // arena.json's "lights": {"sets": [set, ...]}, a set four slots [light 1, light 2, light 3, ambient], a slot null or
+        // {"type": "directional" | "point" | "camera" | "ambient", "time", "loop", "start", "keys": [{"t", "at": [x, y, z]
+        // (directional: where it shines from; point: where it is), "colour": [r, g, b], "full", "zero" (point)}, ...]}: set 0
+        // the fight, 1 the fly-in, intros, victories and close-ups, 2 on the crowd. Written in the game's own form: "LIT ",
+        // u32 the bytes after it, u32 slots, each slot's self-relative offset (-1 none), then the lights {u32 type, f32
+        // time, loop, start, u32 keys, the keys}. False and why when a part can't be used.
+        bool makeLights(const vendetta_mods::Json &lights, std::vector<uint8_t> &out, std::string &why)
+        {
+            using Json = vendetta_mods::Json;
+            auto put = [&out](const auto &value) {
+                const auto *p = reinterpret_cast<const uint8_t *>(&value);
+                out.insert(out.end(), p, p + sizeof(value));
+            };
+            auto number = [](const Json *j, float &v) {
+                if (!j || j->type != Json::Type::Number || !std::isfinite(static_cast<float>(j->number)))
+                    return false;
+                v = static_cast<float>(j->number);
+                return true;
+            };
+            auto three = [&](const Json *j, float v[3]) {
+                return j && j->isArray() && j->items.size() == 3u && number(&j->items[0], v[0]) && number(&j->items[1], v[1]) &&
+                       number(&j->items[2], v[2]);
+            };
+            const Json *sets = lights.find("sets");
+            if (!sets || !sets->isArray() || sets->items.empty() || sets->items.size() > 64u)
+            {
+                why = "it needs \"sets\", 1 to 64 of them";
+                return false;
+            }
+            const uint32_t slots = 4u * static_cast<uint32_t>(sets->items.size());
+            out.clear();
+            put(uint32_t(0x2054494C)); // "LIT "
+            put(uint32_t(0));
+            put(slots);
+            out.resize(0xCu + 4u * slots, 0xFFu);
+            for (uint32_t s = 0; s < slots / 4u; ++s)
+            {
+                const Json &set = sets->items[s];
+                if (!set.isArray() || set.items.size() > 4u)
+                {
+                    why = "set " + std::to_string(s) + " is not a list of up to 4 lights";
+                    return false;
+                }
+                for (uint32_t k = 0; k < set.items.size(); ++k)
+                {
+                    const Json &light = set.items[k];
+                    if (light.type == Json::Type::Null)
+                        continue;
+                    const std::string where = "set " + std::to_string(s) + "'s " + (k == 3u ? "ambient" : "light " + std::to_string(k + 1u));
+                    const Json *type = light.find("type"), *keys = light.find("keys");
+                    const std::string name = type && type->isString() ? type->text : std::string();
+                    const uint32_t kind = name == "directional" ? 0u : name == "point" ? 1u : name == "camera" ? 2u : name == "ambient" ? 100u : ~0u;
+                    if (kind == ~0u || (kind == 100u) != (k == 3u))
+                    {
+                        why = where + " has no type that fits it (\"directional\", \"point\" or \"camera\"; \"ambient\" in the fourth place)";
+                        return false;
+                    }
+                    if (!keys || !keys->isArray() || keys->items.empty())
+                    {
+                        why = where + " has no \"keys\"";
+                        return false;
+                    }
+                    const uint32_t at = 0xCu + 4u * (4u * s + k), offset = static_cast<uint32_t>(out.size()) - at;
+                    std::memcpy(out.data() + at, &offset, 4);
+                    float clock[3] = {};
+                    number(light.find("time"), clock[0]);
+                    number(light.find("loop"), clock[1]);
+                    number(light.find("start"), clock[2]);
+                    put(kind);
+                    put(clock);
+                    put(static_cast<uint32_t>(keys->items.size()));
+                    for (const Json &key : keys->items)
+                    {
+                        float t = 0, place[3] = {}, colour[3] = {}, range[2] = {};
+                        number(key.find("t"), t);
+                        if (!three(key.find("colour"), colour) || (kind < 2u && !three(key.find("at"), place)) ||
+                            (kind == 1u && (!number(key.find("full"), range[0]) || !number(key.find("zero"), range[1]))))
+                        {
+                            why = where + " has a key without all its numbers (\"colour\"; \"at\" for a directional or point light; \"full\" and \"zero\" for a point light)";
+                            return false;
+                        }
+                        put(t);
+                        if (kind < 2u)
+                            put(place);
+                        put(colour);
+                        if (kind == 1u)
+                            put(range);
+                    }
+                    if (out.size() > vendetta_store::kArenaLightsRoom)
+                    {
+                        why = "they are too big";
+                        return false;
+                    }
+                }
+            }
+            const uint32_t after = static_cast<uint32_t>(out.size()) - 8u;
+            std::memcpy(out.data() + 4, &after, 4);
+            return true;
+        }
+
         // arena.json: the sounds (a game arena named, or its pieces mixed) and the fly-in (camera keys). Missing (the file
         // or a key) or unusable: those of the arena its model was made from (the venue loaded behind it), with a mods.log
         // line.
@@ -4660,6 +4891,18 @@ namespace vendetta_arenas
             }
             if (const vendetta_mods::Json *ring = json.find("ring"))
                 m.hasRing = vendetta_ring::parse(*ring, m.what, m.ring);
+            if (const vendetta_mods::Json *lights = json.find("lights"))
+            {
+                std::string why;
+                if (!makeLights(*lights, m.lights, why))
+                {
+                    m.lights.clear();
+                    vendetta_mods::problem() << "[arenas] " << m.what << ": arena.json's \"lights\" can't be used (" << why
+                                             << "): the model's own lights are used" << std::endl;
+                }
+            }
+            m.hasCageColour = readCageColour(json, "cage", m.what + ": arena.json's", m.cageColour);
+            m.hasCellColour = readCageColour(json, "cell", m.what + ": arena.json's", m.cellColour);
             if (const vendetta_mods::Json *walls = json.find("walls"))
                 m.hasWalls = vendetta_walls::parse(*walls, m.what, m.walls);
             if (const vendetta_mods::Json *sounds = json.find("sounds"); sounds && sounds->isObject())
@@ -5433,7 +5676,9 @@ namespace vendetta_arenas
             !vendetta_store::fixed(clipsAt, vendetta_store::kCrowdRoom, "the arena's crowd clips") ||
             !vendetta_store::fixed(sceneAt, vendetta_store::kArenaSceneRoom, "a mod arena's stand-in") ||
             !vendetta_store::fixed(vendetta_store::kArenaFlyIn - vendetta_store::kFixedArea, vendetta_store::kArenaFlyInRoom,
-                                   "a mod arena's fly-in"))
+                                   "a mod arena's fly-in") ||
+            !vendetta_store::fixed(vendetta_store::kArenaLights - vendetta_store::kFixedArea, vendetta_store::kArenaLightsRoom,
+                                   "a mod arena's lights"))
         {
             std::cerr << "[arenas] the arena's set-up or the store's room not found: the 3-D crowd can't be read" << std::endl;
             return;

@@ -41,7 +41,7 @@ namespace vendetta_store
     // (vendetta_cage.cpp); 0x1000-0xD2CF the clip
     // names the sound step reads, and the new clips' names (vendetta_clipsounds.cpp); 0xE000-0xE1FF the pause menu's CAMERA row,
     // its records and words (vendetta_pause.cpp); the roster tables below
-    // (vendetta_wrestlers.cpp); from 0x1310000 the arena's fly-in and Choose Stage tables, from 0x1405500 its crowd and
+    // (vendetta_wrestlers.cpp); from 0x1200000 the arena's lights, from 0x1310000 its fly-in and Choose Stage tables, from 0x1405500 its crowd and
     // stand-in scene (vendetta_arenas.cpp). Returns the guest address of `offset`, its memory committed, or 0.
     constexpr uint32_t kFixedArea = 0x02000000u;
     constexpr uint32_t kFixedSize = 0x05800000u;
@@ -66,6 +66,8 @@ namespace vendetta_store
     constexpr uint32_t kCrowdClips = 0x0440A500u;  // was 0xD1A500 (800 KB)
     constexpr uint32_t kArenaScene = 0x05410000u;  // the game's own scene stays in its buffer at 0xB1C500
     constexpr uint32_t kCrowdRoom = 0x01000000u, kArenaSceneRoom = 0x02000000u;
+    constexpr uint32_t kArenaLights = 0x03200000u; // a mod arena's own lights (the loaded scene's light entry pointed here)
+    constexpr uint32_t kArenaLightsRoom = 0x00100000u;
     constexpr uint32_t kArenaFlyIn = 0x03310000u;  // a mod arena's fly-in camera path (the game's path entry pointed here)
     constexpr uint32_t kArenaFlyInRoom = 0x00010000u;
     // Choose Stage's places (patched luis): the stage at each place, each stage's picture id and thumbnail, each stage's

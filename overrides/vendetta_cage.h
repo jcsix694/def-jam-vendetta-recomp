@@ -81,6 +81,9 @@ namespace vendetta_cage
     void prepareDraw(uint8_t *rdram, PS2Runtime &runtime);
     void ringDrawing(uint8_t *rdram, uint32_t cameraMatrix);
     void drawCage(uint8_t *rdram, PS2Runtime &runtime);
+    // The arena's own colour for the cage and for Hell in a Cell's cell (arena.json's "cage" and "cell"; each r, g, b from
+    // 0 to 255, 128 the steel's picture as it is), or null: as it is. Given at every arena's set-up (vendetta_arenas.cpp).
+    void setArenaColours(const float *cage, const float *cell);
     // The cage's files (its model cage4.vcage / cage6.vcage, its clips in animations\, its cage.json): <the game's
     // folder>\standard\cage\, the standard cage, copied there by the setup from the repository's standard\cage\ (as the
     // standard arenas are; a cage of a mod's own will come through a project, as arenas do).
