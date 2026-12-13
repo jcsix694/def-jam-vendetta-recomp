@@ -25,7 +25,8 @@
 // Hell in a Cell's cell (vendetta_cell.cpp) is drawn the same way from its own model, cell4.vcage / cell6.vcage in the
 // cell's folder (no cell is built here: without its file nothing is drawn): each side at the cell's own distance (the
 // six-sided cell's slanted sides nearer than its front and back), and its roof (the file's version 3 marks the roof's
-// polygons), always solid but for the trusses along a wall, which fade with their wall. Someone on the roof is not inside.
+// polygons), half see-through as a facing side while everyone in the match is inside the cell, solid once anyone is
+// outside it or on the roof (a truss along a wall as see-through as its wall too). Someone on the roof is not inside.
 #include "ps2_runtime.h"
 #include "ps2_runtime_macros.h"
 #include "runtime/gs/gs_gpu.h"
@@ -112,7 +113,7 @@ namespace vendetta_cage_draw
     int g_builtSides = -1;
     // how see-through each side is (0 solid .. 1 as see-through as a side gets), and how much of the fades near the camera
     // apply (0 none: nobody inside): eased toward what this picture wants, so a wall never snaps between the two
-    float g_fade[16] = {}, g_insideFade = 0.0f;
+    float g_fade[16] = {}, g_insideFade = 0.0f, g_roofFade = 0.0f;
     bool g_fadeStarted = false;
     std::chrono::steady_clock::time_point g_fadeLast;
     int g_sides = 0;
@@ -1154,12 +1155,14 @@ namespace vendetta_cage_draw
         // in the match inside (everyone outside on the floor, on the cell's roof, or climbing a wall's outside) all of it is
         // solid, and so are the fly-in, the intros and everything from the match decided on (the finish, the victories).
         // The fades near the camera (a post, a mesh the camera is close to, a wall just behind it) only while someone is
-        // inside too. A cell's roof is always solid; only a truss along a wall fades with its wall.
+        // inside too. A cell's roof (with its trusses) is half see-through while everyone in the match is inside the cell
+        // (in the ring or on the floor within the walls), solid once anyone is outside it or on the roof; a truss along a
+        // wall as see-through as its wall too.
         // In the match: a fighter taking part (a player), not out of the match, in play (a team-mate over the top, waiting
         // outside, is not), not out by a fall. Inside: the hips within every side's line, not on the cell's roof.
         const bool fightShown = Ps2FastRead32(rdram, kFightPhase) == 3u && !(Ps2FastRead16(rdram, kMatchFlags) & kDecided);
         const int32_t fighters = std::clamp(static_cast<int32_t>(Ps2FastRead32(rdram, kFighterCount)), 0, 4);
-        bool anyoneInside = false;
+        bool anyoneInside = false, anyoneOut = false;
         char where[4] = {'-', '-', '-', '-'}; // for the log: i inside, o outside, r on the roof, x not in the match
         for (int32_t f = 0; f < fighters; ++f)
         {
@@ -1173,6 +1176,7 @@ namespace vendetta_cage_draw
             if (g_cell && vendetta_cell::onRoof(rdram, at))
             {
                 where[f] = 'r';
+                anyoneOut = true;
                 continue;
             }
             const float hx = readF(rdram, at + 0x150u + 12u), hz = readF(rdram, at + 0x158u + 12u);
@@ -1181,8 +1185,10 @@ namespace vendetta_cage_draw
                 in = hx * g_normal[k][0] + hz * g_normal[k][1] - g_planeOf[k] <= 0.0f;
             where[f] = in ? 'i' : 'o';
             anyoneInside = anyoneInside || in;
+            anyoneOut = anyoneOut || !in;
         }
         const bool seeThrough = fightShown && anyoneInside;
+        const bool roofSeeThrough = g_cell && seeThrough && !anyoneOut;
         // VENDETTA_SEELOG=1: once a second, what is see-through and why (the camera, the fight, each fighter, the sides)
         static const bool seeLog = std::getenv("VENDETTA_SEELOG") && *std::getenv("VENDETTA_SEELOG") != '0';
         static uint32_t seePictures = 0;
@@ -1194,6 +1200,8 @@ namespace vendetta_cage_draw
                       << (seeThrough ? "; sides" : "; nobody inside or not the fight: all solid; sides");
             for (int k = 0; k < g_sides; ++k)
                 std::cerr << ' ' << (seeThrough && facing[k] ? '1' : '0');
+            if (g_cell)
+                std::cerr << "; the roof " << (roofSeeThrough ? "see-through (everyone inside)" : "solid");
             std::cerr << std::endl;
         }
         {
@@ -1206,11 +1214,12 @@ namespace vendetta_cage_draw
             for (int k = 0; k < g_sides; ++k)
                 ease(g_fade[k], seeThrough && facing[k]);
             ease(g_insideFade, seeThrough);
+            ease(g_roofFade, roofSeeThrough);
         }
         auto alphaOf = [&](const Piece &p) {
             auto faded = [](float amount) { return static_cast<int>(kSolid - (kSolid - kNearAlpha) * amount + 0.5f); };
-            if (p.roof) // the cell's roof: always solid, a truss along a wall as see-through as its wall
-                return p.side >= 0 ? faded(g_fade[p.side]) : kSolid;
+            if (p.roof) // the cell's roof: as see-through as its own rule says, a truss along a wall at least as its wall
+                return faded(p.side >= 0 ? std::max(g_roofFade, g_fade[p.side]) : g_roofFade);
             const bool towardCamera = p.sideB < 0 ? facing[p.side] : facing[p.side] && facing[p.sideB];
             // a corner's piece (two sides): see-through as the more see-through of its two
             const int a = faded(p.sideB < 0 ? g_fade[p.side] : std::max(g_fade[p.side], g_fade[p.sideB]));

@@ -117,8 +117,9 @@ namespace vendetta_cage
     // (vendetta_camera.cpp); anyoneWaiting: one of them this match
     bool waitingOutside(uint8_t *rdram, uint32_t fighter);
     bool anyoneWaiting(uint8_t *rdram);
-    // A move's rope window (FUN_00131848's type) for this fighter skipped: a dive from the cage's top while it is above
-    // the mat (its take-off's windows would pull the top rope up to the feet); the ring shaking (6) never
+    // A move's rope window (FUN_00131848's type) for this fighter skipped: any while it is on the cell's roof; a dive
+    // from the cage's top while it is above the mat (its take-off's windows would pull the top rope up to the feet), but
+    // never the ring shaking (6)
     bool skipRopeWindow(uint8_t *rdram, uint32_t fighter, uint32_t type);
     // The escape's result lists ({a fighter's +0x30 ...} each, the last -1) written into the cage's own store area, for
     // the game's result routine (FUN_00135BB8): their guest addresses; false without the area.

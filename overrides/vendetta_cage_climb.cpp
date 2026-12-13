@@ -2363,6 +2363,22 @@ bool vendetta_cage::skipRopeWindow(uint8_t *rdram, uint32_t fighter, uint32_t ty
 {
     using namespace vendetta_cage_climb;
     const int index = indexOf(fighter);
+    // on the cell's roof: no window of its moves reaches the ring's ropes (a fall through a hole leaves the roof first,
+    // so its landing in the ring shakes them)
+    const bool roof = index >= 0 && vendetta_cell::onRoof(rdram, fighter);
+    // VENDETTA_CELLLOG: in a cell match, each window's first picture: the fighter, its type, skipped or pulled
+    static const bool log = std::getenv("VENDETTA_CELLLOG") && *std::getenv("VENDETTA_CELLLOG") != '0';
+    static uint32_t last[4] = {~0u, ~0u, ~0u, ~0u};
+    if (log && index >= 0 && vendetta_cell::cellMatch(rdram))
+    {
+        const uint32_t key = type | (Ps2FastRead32(rdram, fighter + kClip) << 8) | (roof ? 0x80u : 0u);
+        if (last[index] != key)
+            std::cerr << "[cell] a rope window: player " << index << ", type " << type
+                      << (roof ? ", on the roof: skipped" : ", the ring's ropes pulled") << std::endl;
+        last[index] = key;
+    }
+    if (roof)
+        return true;
     if (index < 0 || !g_dives[index].on || type == 6u)
         return false;
     const uint32_t state = Ps2FastRead32(rdram, fighter + kState);
