@@ -1106,7 +1106,10 @@ namespace vendetta_cage_cpu
             {
                 const bool atRope = Ps2FastRead32(rdram, f + 0x7A0u) != 0u; // the wall it touches (a rope)
                 c.pictures += step;
-                own(bitsToward(fromX - hx, fromZ - hz) | (atRope ? kTriangle : 0u),
+                // to the ropes: a walk of ours (facing the way it walks, not its opponent: the game's walk near an
+                // opponent turned it to them, walking sideways or backward to the ropes); at the rope the stick straight
+                const float rx = fromX - hx, rz = fromZ - hz;
+                own((atRope ? bitsToward(rx, rz) : walkToward(rdram, f, rx, rz, std::hypot(rx, rz))) | (atRope ? kTriangle : 0u),
                     atRope && std::fmod(c.pictures, 8.0f) < step ? kTriangle : 0u);
             }
             else
@@ -1142,12 +1145,12 @@ namespace vendetta_cage_cpu
         c.pictures += step;
         const bool pressNow = std::fmod(c.pictures, 8.0f) < step;
         if (way == vendetta_cell::CpuWay::BreakDoor)
-            own(bitsToward(tx - hx, tz - hz), pressNow ? kCross : 0u);
+            own(walkToward(rdram, f, tx - hx, tz - hz, 0.0f), pressNow ? kCross : 0u); // into the door (facing it), cross
         else if (way == vendetta_cell::CpuWay::Wait || way == vendetta_cell::CpuWay::Over)
             own(0u, 0u);
         else if (float top = 0.0f; tx == c.gx && tz == c.gz && dgx * dgx + dgz * dgz < 2.5f * 2.5f &&
                                    !vendetta_cell::overDoor(hx, hz, top))
-            own(bitsToward(-c.nx, -c.nz), pressNow ? kTriangle : 0u); // at the wall: into it, triangle
+            own(walkToward(rdram, f, -c.nx, -c.nz, 0.0f), pressNow ? kTriangle : 0u); // at the wall: into it (facing it), triangle
         // (near its place but still beside the door, where the climb counts as over the door and is refused: walked on to
         // the place first; seen 2026-12-13, 2.8 from the post with the place at 5: 3 s of triangles until a sway took it
         // past 3)
@@ -1420,7 +1423,8 @@ namespace vendetta_cage_cpu
         int told = static_cast<int>(way);
         if (way == vendetta_cell::CpuWay::BreakDoor || (arrived && shakeThere))
         {
-            held = way == vendetta_cell::CpuWay::BreakDoor ? bitsToward(tx - x, tz - z) : bitsToward(-cnx, -cnz);
+            // (into the door or the wall: a walk of ours, facing it, not backward into it)
+            held = way == vendetta_cell::CpuWay::BreakDoor ? walkToward(rdram, f, tx - x, tz - z, 0.0f) : walkToward(rdram, f, -cnx, -cnz, 0.0f);
             if (std::fmod(c.pictures, 8.0f) < step)
                 pressed = kCross;
             told = way == vendetta_cell::CpuWay::BreakDoor ? 10 : 11;

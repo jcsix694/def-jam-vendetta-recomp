@@ -526,10 +526,14 @@ namespace vendetta_cell_walls
     // running attack's), the most clear air under its body: its lowest body point (+0x150 + 12k, 20 points) over its
     // floor (+0xD0), counted while its pelvis (point 0) is at standing height or above (the move's first picture, at
     // most 8.6: a fall backward lifts the feet a moment too, with the pelvis dropping). Started afresh with each move.
+    // Its move lets it go at its last slam (the clip's last impact on the floor, vendetta_cage_sounds.cpp's laterImpact):
+    // only then can the move's pose take it over the roof's edge or into the hole (held until then, a move that swings
+    // it out over the drop and back keeps it on the roof; the user, 2026-12-13, a Blazin' move at the edge).
     struct SlamAir
     {
         uint32_t state = 0;
         float stand = 0.0f, most = 0.0f;
+        bool released = false;
     };
     SlamAir g_slamAir[4];
 
@@ -645,7 +649,7 @@ namespace vendetta_cell_walls
         const float floor = readFloat(rdram, f + kY);
         const float pelvis = readFloat(rdram, f + 0x150u + 4u) - floor;
         if (s.state != state)
-            s = SlamAir{state, std::min(pelvis, 8.6f), 0.0f};
+            s = SlamAir{state, std::min(pelvis, 8.6f), 0.0f, false};
         if (pelvis < s.stand)
             return;
         float lowest = 1e9f;
@@ -1522,25 +1526,33 @@ namespace vendetta_cell_walls
                 const uint32_t state = Ps2FastRead32(rdram, f + kState);
                 if (!inMove(state) && state != kShakeState && inHole(x, z, -kHoleIn))
                     markFall(rdram, f, down(state), down(state) ? "lying over the hole" : "over the hole");
-                // receiving a move that has lifted it (cell.json's "the roof's panels: clear air under a body slammed"), its hips carried
-                // over the hole at any picture: it falls through in the move's pose. Its impact may come with the hips
-                // still on the roof and the body settle on over the hole after; at the move's end the lying state's
-                // push (a box as wide as the body, the rim a wall to it) would shove it back onto the roof.
+                // receiving a move that has lifted it (cell.json's "the roof's panels: clear air under a body slammed") and
+                // let it go (its last slam landed), its hips over the hole at any picture after: it falls through in the
+                // move's pose. Its impact may come with the hips still on the roof and the body settle on over the hole
+                // after; at the move's end the lying state's push (a box as wide as the body, the rim a wall to it) would
+                // shove it back onto the roof. Held (before the last slam) the move carries it over the hole and on.
                 else if ((state == 38u || state == 42u || state == 18u) && g_slamAir[player].state == state &&
-                         g_slamAir[player].most >= g_numbers.panelAir && inHole(x, z, 0.0f))
+                         g_slamAir[player].most >= g_numbers.panelAir && g_slamAir[player].released && inHole(x, z, 0.0f))
                     markFall(rdram, f, true, "a move carried it over the hole");
             }
-            if (!g_falls[player].pending && !g_falls[player].on && liftedReceiver(rdram, f, player))
+            const SlamAir &air = g_slamAir[player]; // (the last picture's: trackSlamAir below)
+            const bool moveEnded = g_onRoof[player] && air.state && air.state != Ps2FastRead32(rdram, f + kState) &&
+                                   air.most >= g_numbers.panelAir;
+            if (!g_falls[player].pending && !g_falls[player].on &&
+                ((liftedReceiver(rdram, f, player) && air.released) || moveEnded))
             {
-                // receiving a move that has lifted it, its hips carried past the roof's edge at any picture: thrown off,
-                // down to the floor outside in the move's pose (as a move through the hole, the edge's fall after)
+                // receiving a move that has lifted it and let it go (its last slam landed), or the move just over, its
+                // hips past the roof's edge: thrown off, down to the floor outside in the move's pose (as a move through
+                // the hole, the edge's fall after). Held, before its last slam, the move carries it out over the drop and
+                // maybe back (the edge doesn't hold a lifted body, below): no fall.
                 float nx = 0.0f, nz = 1.0f;
                 if (pastRoofEdge(x, z, nx, nz) > 0.0f)
                 {
                     RoofFall &r = g_falls[player];
                     r = RoofFall();
                     r.pending = true, r.slammed = true, r.offEdge = true, r.nx = nx, r.nz = nz;
-                    std::cerr << "[cell] edge: player " << player << " thrown off the roof's edge (a move carried it over, state "
+                    std::cerr << "[cell] edge: player " << player << " thrown off the roof's edge ("
+                              << (moveEnded ? "its move ended with it over" : "let go over it at its move's last slam") << ", state "
                               << Ps2FastRead32(rdram, f + kState) << ", clip 0x" << std::hex << Ps2FastRead32(rdram, f + 0xFCu)
                               << std::dec << ", hips " << x << " " << z << ", the way down " << nx << " " << nz << ")" << std::endl;
                 }
@@ -3043,6 +3055,15 @@ bool vendetta_cell::shakingDoor(uint8_t *rdram, uint32_t fighter)
     using namespace vendetta_cell_walls;
     return on(rdram) && fighter && g_shakes[Ps2FastRead32(rdram, fighter + kPlayer) & 3u].on &&
            Ps2FastRead32(rdram, fighter + kState) == kShakeState;
+}
+
+void vendetta_cell::slamReleased(uint8_t *rdram, uint32_t fighter)
+{
+    using namespace vendetta_cell_walls;
+    const uint32_t player = Ps2FastRead32(rdram, fighter + kPlayer) & 3u;
+    SlamAir &s = g_slamAir[player];
+    if (s.state && s.state == Ps2FastRead32(rdram, fighter + kState))
+        s.released = true;
 }
 
 float vendetta_cell::slamAir(uint8_t *rdram, uint32_t fighter)

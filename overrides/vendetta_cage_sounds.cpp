@@ -374,10 +374,14 @@ namespace vendetta_cage_sounds
         const float air = vendetta_cell::slamAir(rdram, fighter), line = vendetta_cell::numbers().panelAir;
         const bool lifted = air >= line;
         int stage = -2, hits = 0;
-        if (receiving && panel >= 0 && vendetta_cell::panelStage(panel) >= 3 &&
+        // its move's last slam: the move lets it go (from now its pose can take it over the roof's edge or into the
+        // hole; a slam with another to come still holds it, the move carrying it on)
+        if (receiving && !later)
+            vendetta_cell::slamReleased(rdram, fighter);
+        if (receiving && !later && panel >= 0 && vendetta_cell::panelStage(panel) >= 3 &&
             vendetta_cell::overHole(hips[0], hips[2], -0.5f))
         {
-            // a slam landing it over the hole: it falls through
+            // its last slam landing it over the hole: it falls through
             vendetta_cell::fallIntoHole(rdram, fighter, "its slam landed it over the hole");
             return;
         }

@@ -211,6 +211,9 @@ namespace vendetta_cell
     // The most clear air under a fighter's body during the move it is receiving now (its lowest body point over the
     // floor, while its pelvis is at standing height or above): 0 when it isn't receiving a move on the roof
     float slamAir(uint8_t *rdram, uint32_t fighter);
+    // The move it is receiving on the roof let it go: its last slam landed (vendetta_cage_sounds.cpp). Until then a move
+    // that lifted it carries it over the roof's edge or the hole without a fall
+    void slamReleased(uint8_t *rdram, uint32_t fighter);
     // A panel broke under a slam (vendetta_cage_sounds.cpp): everyone on the roof over it falls through into the ring
     // (`slammed` the one the slam landed: it keeps its move's pose as it drops; anyone else the cage's falling pose)
     void panelBroke(uint8_t *rdram, int panel, uint32_t slammed);
