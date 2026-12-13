@@ -1659,9 +1659,12 @@ namespace vendetta_cell_walls
                 continue; // a move that has lifted it carries it: the edge doesn't hold it (thrown off, above)
             if (g_onRoof[player])
             {
-                // on the roof: held inside its edge (a body a move carries before it lifts it too); none of the cell's sides
+                // on the roof: held inside its edge (a body a move carries before it lifts it too); none of the cell's sides.
+                // A body the walls' push holds (walking, standing, striking) has its limbs let out over the edge: nothing is
+                // there to hit, and a fist over the drop (knocking a balancer off) made a standoff that held the computer up
+                // to 4 further in for seconds, short of where it climbs down (seen 2026-12-13: 6.33 in, the climb's 4)
                 vendetta_wallkeep::Fighter kept{f, {}};
-                kept.solids.push_back({g_outline, true, 1e9f, kKeep});
+                kept.solids.push_back({g_outline, true, 1e9f, kKeep, -1, true});
                 out.push_back(std::move(kept));
                 continue;
             }
@@ -3434,6 +3437,19 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     if (mine == goalSide)
     {
         setLeg(1 + mine);
+        // just out through the broken doorway, still nearer the cell than a walker on the strip: out to the door's place
+        // on the strip first (from the doorway's mouth every walk along the strip counted as against the mesh, and the
+        // corner behind was taken: a few steps the wrong way, walked backward, then back; the user, 2026-12-13)
+        if (mine == 1 && g_doorBroken && g_door >= 0 && outsideBy(x, z) < kWayClear)
+        {
+            const Piece &d = g_pieces[static_cast<size_t>(g_door)];
+            const float outX = 0.5f * (d.ax + d.bx) + d.nx * kDoorOut, outZ = 0.5f * (d.az + d.bz) + d.nz * kDoorOut;
+            if ((outX - x) * (outX - x) + (outZ - z) * (outZ - z) < 0.36f * g_doorWidth * g_doorWidth + kDoorOut * kDoorOut)
+            {
+                toX = outX, toZ = outZ;
+                return CpuWay::Walk;
+            }
+        }
         return wayOnSide(mine, x, z, goalX, goalZ, turn, toX, toZ) ? CpuWay::Walk : CpuWay::Over;
     }
     if (g_door < 0)
@@ -3446,7 +3462,10 @@ vendetta_cell::CpuWay vendetta_cell::cpuWay(uint8_t *rdram, uint32_t fighter, fl
     const float fx = hereX - x, fz = hereZ - z;
     // the broken doorway: through it only from its middle part (nearer a post the post's corner holds a body, which then
     // walks into it on the spot: seen 2026-12-07 on six sides, 27 s 3.6 from a post); else to the place in front first
-    bool atDoor = fx * fx + fz * fz < 2.5f * 2.5f;
+    // (once there, 4: the hips' sway standing at 2.5 crossed it back and forth, a step started and dropped every few
+    // pictures waiting at the shut door; seen 2026-12-13)
+    const float atDoorWithin = leg == 5 ? 4.0f : 2.5f;
+    bool atDoor = fx * fx + fz * fz < atDoorWithin * atDoorWithin;
     if (g_doorBroken && inDoorway(x, z))
     {
         float u, v;

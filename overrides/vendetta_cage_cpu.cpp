@@ -32,6 +32,9 @@
 //   outside, through the broken door's doorway, or, from inside with the door shut, to the door to break it (the stick
 //   toward it, cross: the door's own shake then runs, the taps by cpuTap). Shut out (outside, the door shut) it waits
 //   by the door. When nothing is between them any more (for kCellClearPictures) the game's thinker has it back.
+//   Its walks of ours (the floor, the strip, the roof) turn as a walker turns: a way kept while it fits, a corner taken
+//   round the diagonal, its facing turned toward the way it walks (walkToward / walkTurn); the game's walk alone turned
+//   it over 24 pictures at each new way while the body already went that way, a slide.
 // - An opponent on the cell's wall that can be shaken: by the cage's chances (a roll a second, the watch's most) the
 //   computer goes for it, and chooses once a climb by cell.json's "computer: a climber: the chance it climbs too, in
 //   place of shaking": it goes to the strip below the climber (by the door from inside), the stick into the wall and
@@ -619,6 +622,119 @@ namespace vendetta_cage_cpu
         }
     }
 
+    // ---- the computer's walks round the cell (the floor and the roof): turned as a walker turns, never slid sideways
+    // The game's walk (FUN_0013d8a0, state 2) moves the anchor the stick's way at once and, far from its opponent
+    // (+0x558 not under 20), turns the facing toward that way by the angle / (24 - timer + step), the timer +0x438 reset
+    // by every new way: a new way is reached over 24 pictures; near, it turns toward the opponent's heading +0x55C
+    // (a climber on the wall, an opponent just across the mesh), the forward walk clip going sideways. Our walks round
+    // the cell change way at each corner of the way (90 degrees on the square), and by a way's edge between two of the
+    // stick's eight the stick changed back and forth, each change the 24 pictures again: the computer walked sideways to
+    // its facing for up to half a second, a slide (the user, 2026-12-13). So a computer's walk here: the way it walks kept while where it is going is within
+    // kWalkKeep of it; a change of more than 45 degrees taken a way at a time (a corner round the diagonal); a change made
+    // once the facing has come round to the way it walks (at most kWalkHoldMost pictures held); and its facing turned
+    // toward the way at most kWalkTurn a picture (walkTurn, the game's own turn on top of it).
+    constexpr float kWalkKeep = 35.0f, kWalkTurn = 9.0f, kWalkSettled = 12.0f, kWalkHoldMost = 15.0f;
+    constexpr float kWalkNear = 6.0f; // nearer its goal than this: the plain way (no kept way to circle the goal with)
+    constexpr uint32_t kFacing = 0xDCu, kClipFacing = 0x148u, kOpponentHeading = 0x55Cu,
+                       kWalkReference = 0x56Cu;
+    struct WalkWay
+    {
+        uint32_t bits = 0;  // the way it walks (the stick's bits), 0: no walk of ours last picture
+        float held = 0.0f;  // pictures a change has waited for the facing
+        bool used = false;  // a walk of ours this picture
+    };
+    WalkWay g_walk[4];
+
+    float degreesOff(float a, float b) { return std::fabs(std::fmod(a - b + 540.0f, 360.0f) - 180.0f); }
+    float wayHeading(uint32_t bits) // the stick's way as a facing (degrees, 0 toward +z, 90 toward +x)
+    {
+        const float dx = ((bits & kRight) ? 1.0f : 0.0f) - ((bits & kLeft) ? 1.0f : 0.0f);
+        const float dz = ((bits & kDown) ? 1.0f : 0.0f) - ((bits & kUp) ? 1.0f : 0.0f);
+        return std::atan2(dx, dz) * 57.2957795f;
+    }
+    // VENDETTA_CELLCPU_WALK=0 (tests): the computer's walks round the cell as before (the stick straight at each place,
+    // the game's own turn)
+    bool walkOn()
+    {
+        static const bool on = []() { const char *v = std::getenv("VENDETTA_CELLCPU_WALK"); return !(v && *v == '0'); }();
+        return on;
+    }
+    bool walking(uint8_t *rdram, uint32_t f) { return walkOn() && Ps2FastRead32(rdram, f + kState) == kStanding; }
+
+    // the stick for a computer's walk of ours toward (dx, dz), len away from where it is going
+    uint32_t walkToward(uint8_t *rdram, uint32_t f, float dx, float dz, float len)
+    {
+        const uint32_t want = bitsToward(dx, dz);
+        const int i = indexOf(f);
+        if (i < 0 || !want)
+            return want;
+        WalkWay &w = g_walk[i];
+        w.used = true;
+        if (!w.bits || !walking(rdram, f) || len < kWalkNear || want == w.bits)
+        {
+            w.bits = want, w.held = 0.0f;
+            return want;
+        }
+        const float to = std::atan2(dx, dz) * 57.2957795f, now = wayHeading(w.bits);
+        if (degreesOff(to, now) <= kWalkKeep)
+            return w.bits; // kept: no flick between two ways
+        if (degreesOff(readFloat(rdram, f + kFacing), now) > kWalkSettled && w.held < kWalkHoldMost)
+        {
+            w.held += std::max(readFloat(rdram, kMatchStep), 0.25f);
+            return w.bits; // the facing still coming round to the way it walks
+        }
+        uint32_t next = want;
+        if (degreesOff(to, now) > 67.5f)
+        {
+            // a way at a time: the one 45 degrees round toward where it is going
+            const float side = std::fmod(to - now + 540.0f, 360.0f) - 180.0f > 0.0f ? 45.0f : -45.0f;
+            const float a = (now + side) / 57.2957795f;
+            next = bitsToward(std::sin(a), std::cos(a));
+        }
+        w.bits = next, w.held = 0.0f;
+        return next;
+    }
+
+    // after the computer's plan, before its buttons reach its pad words and its state runs: the facing of a computer on a
+    // walk of ours turned toward the way it walks, at most kWalkTurn a picture
+    void walkTurn(uint8_t *rdram, uint32_t index)
+    {
+        WalkWay &w = g_walk[index];
+        const uint32_t f = fighterAt(index), brain = kBrains + kBrainBytes * index;
+        const uint32_t held = Ps2FastRead32(rdram, brain + kHeldOut);
+        if (!w.used || Ps2FastRead32(rdram, brain + kAction) != kOwnAction || Ps2FastRead32(rdram, brain + kPressedOut) != 0u ||
+            (held & ~0xFu) || !(held & 0xFu) || !walking(rdram, f))
+        {
+            if (!w.used)
+                w.bits = 0u, w.held = 0.0f;
+            return;
+        }
+        const float heading = wayHeading(held & 0xFu);
+        auto put = [&](uint32_t at, float v) {
+            v = std::fmod(v + 540.0f + 360.0f, 360.0f) - 180.0f;
+            uint32_t bits;
+            std::memcpy(&bits, &v, 4);
+            Ps2FastWrite32(rdram, f + at, bits);
+        };
+        // always a forward walk facing the way: the game's walk goes backward (facing the way + 180) when the way is more
+        // than 120 degrees from its reference, the opponent's heading +0x55C (written at 0x11AC40 each picture before the
+        // brain and this hook), taken into +0x56C when the way changes, and near its opponent faces that heading: round
+        // the cell, away from an opponent across the wall, the computer swung round between its backward and forward
+        // walks at a corner, and near one it walked sideways. This picture only, the heading is the way it walks (our
+        // walks never fight: the wall is between them, or it is on its way below a climber).
+        put(kOpponentHeading, heading);
+        put(kWalkReference, heading);
+        const float facing = readFloat(rdram, f + kFacing);
+        const float off = std::fmod(heading - facing + 540.0f + 360.0f, 360.0f) - 180.0f;
+        // (far round, as setting off facing away: twice as quick, a pivot as it steps off)
+        const float most = kWalkTurn * (std::fabs(off) > 60.0f ? 2.0f : 1.0f) * std::max(readFloat(rdram, kMatchStep), 0.25f);
+        const float turn = std::clamp(off, -most, most);
+        if (std::fabs(turn) < 0.001f)
+            return;
+        put(kFacing, facing + turn);
+        put(kClipFacing, readFloat(rdram, f + kClipFacing) + turn); // (a walk clip started this picture takes its facing from here)
+    }
+
     // the stick for a walk on the floor toward (tx, tz). Inside the cell, off the ring, near the apron, the walk is steered
     // out from the ring's side as well until it is clear of it: the stick's eight ways round a walk toward the way's corners
     // to one straight along the apron, the body held against it, and the game's going round the apron (state 2's check
@@ -643,7 +759,7 @@ namespace vendetta_cage_cpu
             if (out < kApronClear)
                 dx += nx * len * 0.6f, dz += nz * len * 0.6f;
         }
-        return bitsToward(dx, dz);
+        return walkToward(rdram, f, dx, dz, len);
     }
 
     // ---- the roof (stage 5b-3)
@@ -763,7 +879,7 @@ namespace vendetta_cage_cpu
                     {
                         float wx = 0.0f, wz = 0.0f;
                         const bool round = vendetta_cell::holeDetour(hx, hz, ux, uz, kHoleWay, wx, wz);
-                        own(bitsToward(round ? wx - hx : dx, round ? wz - hz : dz), 0u);
+                        own(walkToward(rdram, f, round ? wx - hx : dx, round ? wz - hz : dz, std::hypot(round ? wx - hx : dx, round ? wz - hz : dz)), 0u);
                         if (c.told != 23)
                             say("goes to knock player " + std::to_string(indexOf(up)) + " off the edge"), c.told = 23;
                         return true;
@@ -787,7 +903,7 @@ namespace vendetta_cage_cpu
                     if (c.told != 22)
                         say("walks round the hole toward player " + std::to_string(indexOf(up)) + ", by " + place(wx, wz)),
                             c.told = 22;
-                    own(bitsToward(wx - hx, wz - hz), 0u);
+                    own(walkToward(rdram, f, wx - hx, wz - hz, std::hypot(wx - hx, wz - hz)), 0u);
                     return true;
                 }
                 // (our action 16 may be left from the walk to the wall: the climb's state took over from it)
@@ -873,7 +989,7 @@ namespace vendetta_cage_cpu
             if (!c.throughHole && vendetta_cell::holeDetour(hx, hz, c.gx, c.gz, kHoleWay, wx, wz))
                 dx = wx - hx, dz = wz - hz; // round the hole first
             if (dx * dx + dz * dz > 2.0f * 2.0f || (dx != c.gx - hx || dz != c.gz - hz))
-                own(bitsToward(dx, dz), 0u);
+                own(walkToward(rdram, f, dx, dz, std::hypot(dx, dz)), 0u);
             else
                 own(bitsToward(c.nx, c.nz), std::fmod(c.climbPictures, 8.0f) < step ? kTriangle : 0u); // out through the edge
             return true;
@@ -1029,8 +1145,12 @@ namespace vendetta_cage_cpu
             own(bitsToward(tx - hx, tz - hz), pressNow ? kCross : 0u);
         else if (way == vendetta_cell::CpuWay::Wait || way == vendetta_cell::CpuWay::Over)
             own(0u, 0u);
-        else if (tx == c.gx && tz == c.gz && dgx * dgx + dgz * dgz < 2.5f * 2.5f)
+        else if (float top = 0.0f; tx == c.gx && tz == c.gz && dgx * dgx + dgz * dgz < 2.5f * 2.5f &&
+                                   !vendetta_cell::overDoor(hx, hz, top))
             own(bitsToward(-c.nx, -c.nz), pressNow ? kTriangle : 0u); // at the wall: into it, triangle
+        // (near its place but still beside the door, where the climb counts as over the door and is refused: walked on to
+        // the place first; seen 2026-12-13, 2.8 from the post with the place at 5: 3 s of triangles until a sway took it
+        // past 3)
         else
             own(floorWalk(rdram, f, hx, hz, tx, tz), 0u);
         return true;
@@ -1327,7 +1447,11 @@ namespace vendetta_cage_cpu
     {
         const uint32_t index = getRegU32(ctx, 4);
         if (index < 4u && vendetta_cell::cellMatch(rdram))
+        {
+            g_walk[index].used = false;
             cellPicture(rdram, index);
+            walkTurn(rdram, index);
+        }
         if (index < 4u && cageMatch(rdram))
         {
             const uint32_t f = fighterAt(index), brain = kBrains + kBrainBytes * index, o = Ps2FastRead32(rdram, f + kTarget);
