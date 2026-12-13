@@ -29,7 +29,9 @@ Vendetta (PlayStation 2, USA, **SLUS-20639**) as an `.iso` or `.chd`, and everyt
   - [S-WORD and DABO](#s-word-and-dabo)
   - [The six-sided ring](#the-six-sided-ring)
   - [Cage match](#cage-match)
+  - [Hell in a Cell](#hell-in-a-cell)
   - [Match options](#match-options)
+  - [Fixes](#fixes)
 - [Def Jam Vendetta Recompiled Settings](#def-jam-vendetta-recompiled-settings)
 - [Mods](#mods)
   - [The mod kit](#the-mod-kit)
@@ -57,6 +59,8 @@ Vendetta (PlayStation 2, USA, **SLUS-20639**) as an `.iso` or `.chd`, and everyt
 - A six-sided ring: a new arena, THE FACE CLUB SIX SIDES, on Choose Stage and unlocked
 - Cage match, in every arena, for every battle type and on both ring shapes: climb out to win, shake a climber off,
   throw your opponent into the cage
+- Hell in a Cell, in every arena, for every battle type and on both ring shapes: a 20 foot cell round the ring and the
+  floor, a door to break down, and a roof to climb onto and fight on, with panels that give way under you
 - Match options in Battle: pin, submission, TKO and rope breaks each switched on or off, and Tornado Tag
 - The camera style changed in the game, from the pause menu or Options
 
@@ -66,6 +70,8 @@ Vendetta (PlayStation 2, USA, **SLUS-20639**) as an `.iso` or `.chd`, and everyt
 - Camera styles: the game's own, WWF No Mercy or Wrestle Kingdom 2
 - Match speed: the game's own pace, WWF No Mercy's slower pace or any speed you pick
 - Unlock everything, without touching your save
+- Two fixes for the original game: every wrestler at their own size, and each body area's defence used (both on, each
+  can be switched off)
 
 **Easy to use**
 - A settings program that sets everything up from your disc and updates itself
@@ -101,12 +107,12 @@ Vendetta (PlayStation 2, USA, **SLUS-20639**) as an `.iso` or `.chd`, and everyt
 </tr>
 <tr>
 <td><img src="images/game-four.jpg" alt="Four players, with the Wrestle Kingdom 2 camera"></td>
-<td><img src="images/game-lift.jpg" alt="Steel lifts Scarface, with the WWF No Mercy camera"></td>
+<td><img src="images/game-cell-fight.jpg" alt="Spider lifts Briggs on the roof of the Hell in a Cell"></td>
 <td><img src="images/game-cage-fight.jpg" alt="Briggs and Spider in a cage match"></td>
 </tr>
 </table>
 
-<sub>All taken on PC at the default settings: 16×, Sharp 2D, widescreen (the last two rows also show the other camera styles, the six-sided ring and a cage match).</sub>
+<sub>All taken on PC at the default settings: 16×, Sharp 2D, widescreen (the last two rows also show the other camera styles, the six-sided ring, a cage match and Hell in a Cell).</sub>
 
 ## Install
 
@@ -161,7 +167,7 @@ pictures don't show (S-WORD and DABO look like Briggs, the cage can't be seen): 
 | ✕ Cross | grapple | A | X / Space |
 | ○ Circle | run, climb | B | C / Esc |
 | □ Square | strike | X | Z / Numpad 0 |
-| △ Triangle | climb the cage | Y | V / Numpad 1 |
+| △ Triangle | climb the cage or the cell | Y | V / Numpad 1 |
 | L1 / R1 | dodge / block | LB / RB | Q / E |
 | L2 / R2 | | LT / RT | Left Shift / Right Shift |
 | Right stick | taunt, Blazin' | right stick | I J K L |
@@ -225,6 +231,39 @@ The computer climbs, shakes and throws too.
 </tr>
 </table>
 
+### Hell in a Cell
+
+In Battle, after picking a battle type on Choose Match, set **MATCH TYPE** to **HELL IN A CELL**. A cell 20 feet high
+stands on the floor round the ring, with room to fight between the ring and its walls, in every arena, on the square
+ring and the six-sided one, for every battle type.
+
+- **The door:** the cell's door is shut. Press ✕ toward it from inside and tap to break it down. Once it's broken,
+  walk through it to the floor outside.
+- **Climb:** push toward the cell's wall and press △, from inside or outside. From inside the roof is in the way, so
+  you climb part way and come back down. From outside you climb right onto the roof. Someone on the floor can shake a
+  climber off, as in the cage.
+- **The roof:** stand, walk and fight up there. Slams damage its panels, and a panel that breaks drops whoever is on
+  it through into the ring. Press △ at the edge of a hole to climb down through it.
+- **The edge:** run or whip someone to the roof's edge and they balance there. A strike knocks them off, and a
+  grapple that lifts them can throw them off, down to the floor outside.
+- **Seeing inside:** while everyone is inside, the walls and the roof facing the camera turn see-through, so the
+  fight is never hidden. Once anyone is outside or on the roof, the roof is solid again.
+
+The ways to win are **PIN**, **SUBMISSION** and **TKO**, with **ROPE BREAKS** on or off. Pins and submissions count
+anywhere, on the floor and on the roof too. Rope breaks only count in the ring. Climbing never wins a cell match. The
+computer breaks the door, climbs to the roof and fights up there too.
+
+<table>
+<tr>
+<td width="50%"><img src="images/game-cellmatch.jpg" alt="Choose Match: HELL IN A CELL and its ways to win"><br><sub>Choose Match: HELL IN A CELL and its ways to win.</sub></td>
+<td width="50%"><img src="images/game-cell-six.jpg" alt="Briggs and Spider in the six-sided cell"><br><sub>The cell on the six-sided ring.</sub></td>
+</tr>
+<tr>
+<td><img src="images/game-cell-levels.jpg" alt="Briggs on the roof of the cell, Spider in the ring"><br><sub>One on the roof, one in the ring.</sub></td>
+<td><img src="images/game-cell-roof.jpg" alt="Briggs and Spider fighting on the roof of the cell"><br><sub>Fighting on the roof.</sub></td>
+</tr>
+</table>
+
 ### Match options
 
 Choose Match has a second step in Battle for every battle type. In a **NORMAL** match, **PIN**, **SUBMISSION**,
@@ -235,6 +274,18 @@ has **TORNADO TAG**: both partners in the ring at once, no tags. Story and Survi
 
 The **camera style** has a row in the pause menu and in Options, so it can be changed during a match. It's the same
 setting as on the settings program's Gameplay page.
+
+### Fixes
+
+Two bugs in the original game are fixed. Both are on, and each can be switched off on the settings program's
+Gameplay page to play it as on the PS2.
+
+- **Size-accurate wrestlers:** wrestlers come in three sizes, small, normal and big. The original game only shows
+  them at their sizes when a normal-size wrestler is in the match, and the intros and victories show everyone at one
+  size. Now every wrestler is always at their own size, in the fight, the intros and the victories.
+- **Defence by body area:** each wrestler has its own defence for the head, body, arms and legs in the game's data,
+  but the original game never uses it. It keeps only the whole-body value, and only against hits to the head. Now each
+  body area uses its own defence.
 
 ## Def Jam Vendetta Recompiled Settings
 
@@ -262,7 +313,8 @@ a project's mods are managed in the mod kit, opened from the Play page.
 - **Controls:** up to 4 players, each player's controller and vibration, which player the keyboard plays as, and what
   every button does.
 - **Gameplay:** the camera style in matches (also in the game's pause menu and Options), the match speed (Def Jam
-  Vendetta, WWF No Mercy or your own), and Unlock everything.
+  Vendetta, WWF No Mercy or your own), Unlock everything, and the two fixes (size-accurate wrestlers and defence by
+  body area).
 - **About:** the version, your game folder and save data in one click, and what it's made with.
 
 ## Mods
