@@ -757,6 +757,14 @@ namespace vendetta_camera
             bool high[4] = {};
             int count = 0;
             float lowest = 1e9f, levelLow = 1e9f, levelHigh = 0.0f; // (the levels: above a standing one on the mat)
+            // someone on the cell's roof: a climber still counts as below (its level the floor's) until it is up there too,
+            // so the camera keeps everyone whole and level until the last is on the roof (near the top a climber counted
+            // as nearly up: the camera went to the roof's, close round them, the climber seen through the mesh and the
+            // trusses below the roof's edge; the user, 2026-12-13: "the camera should only go like in-ring once all are
+            // on the roof")
+            bool someoneOnRoof = false;
+            for (uint32_t i = 0; i < 4u && cage; ++i)
+                someoneOnRoof = someoneOnRoof || (followed[i] && vendetta_cell::onRoof(rdram, kFighters + i * kFighterStride));
             for (uint32_t i = 0; i < 4u; ++i)
             {
                 if (!followed[i])
@@ -769,7 +777,10 @@ namespace vendetta_camera
                 hipsAt[count] = p;
                 const bool roof = cage && vendetta_cell::onRoof(rdram, f); // (all there on one level, whatever their pose)
                 high[count] = roof || (cage && (vendetta_cage::climbing(rdram, f) || hips.y > kInTheAir));
-                const float level = roof ? vendetta_cell::roofHeight() - kMat : high[count] ? std::max(0.0f, hips.y - kMatPelvis) : 0.0f;
+                const float level = roof ? vendetta_cell::roofHeight() - kMat
+                                    : high[count] && !someoneOnRoof ? std::max(0.0f, hips.y - kMatPelvis) : 0.0f;
+                if (someoneOnRoof && !roof)
+                    lowest = std::min(lowest, kMatPelvis); // (the camera's lift from the floor's, as for one below)
                 levelLow = std::min(levelLow, level);
                 levelHigh = std::max(levelHigh, level);
                 ++count;

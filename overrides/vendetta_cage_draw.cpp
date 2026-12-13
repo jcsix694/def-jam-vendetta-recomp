@@ -1384,6 +1384,19 @@ bool vendetta_cage::screenSide(float x, float y, float z, float dx, float dz, fl
     return true;
 }
 
+bool vendetta_cage::intoScreen(float dx, float dz, float &into)
+{
+    using namespace vendetta_cage_draw;
+    if (!g_haveCamera)
+        return false;
+    // the matrix's w column is the depth along the camera's look: its floor part the look's way
+    const float lx = g_camera[3], lz = g_camera[11], look = std::sqrt(lx * lx + lz * lz), way = std::sqrt(dx * dx + dz * dz);
+    if (!(look > 1e-6f) || !(way > 1e-6f))
+        return false;
+    into = std::fabs(lx * dx + lz * dz) / (look * way);
+    return true;
+}
+
 bool vendetta_cage::screenPan(float x, float y, float z, float &pan)
 {
     using namespace vendetta_cage_draw;

@@ -467,6 +467,7 @@ namespace vendetta_cage_climb
     {
         CageClimber c{};
         float screen = 0;    // +1 / -1: the side's way across the screen, as last seen
+        bool edgeOn = false; // a cell's wall seen edge on: the stick's left and right the climber's own
         uint32_t toRope = 0; // the stick held toward the rope to get on: nothing until let go
         float cpuRest = 0;   // a computer resting on the truss: pictures so far
         int cpuChoice = 0;   // a computer with an opponent higher on another side: 0 not yet, 1 race on, 2 come down
@@ -1372,13 +1373,22 @@ namespace vendetta_cage_climb
             in.up = 0, in.down = 1, in.along = 0; // crouched to climb off the roof: down (the rules take it back off the top)
         if (held & (kLeft | kRight))
         {
-            // the cell's walls to the sides of the camera (the climber facing more across the screen than into it): the
-            // climber's own left and right (along the side's way, (tx, tz) = (nz, -nx), is the climber's left); elsewhere
-            // the screen's
-            if (g_cell && std::fabs(c.nx) > std::fabs(c.nz))
+            // a cell's wall the camera sees edge on (its way within 37 degrees of the camera's look, kept to 45 so a
+            // turning camera doesn't swap it part way; the six-sided cell's slanted walls are 30 off a front camera's): the climber's own left and right (along the side's way,
+            // (tx, tz) = (nz, -nx), is the climber's left); elsewhere the screen's. (Until 2026-12-13 the cell's x walls
+            // always took the climber's own: right for a camera looking down the ring, but from a corner (WK2) the wall
+            // the climber faces the camera on went the wrong way)
+            float into = 0.0f;
+            if (g_cell && vendetta_cage::intoScreen(c.tx, c.tz, into))
+                cl.edgeOn = cl.edgeOn ? into > 0.70f : into > 0.80f;
+            if (g_cell && cl.edgeOn)
                 in.along = (held & kRight) ? -1 : 1;
             else
                 in.along = ((held & kRight) ? 1 : -1) * static_cast<int32_t>(screenSign(cl));
+            if (logOn() && c.pictures % 30 == 0)
+                std::cerr << "[cage] climb: sideways, the stick " << ((held & kRight) ? "right" : "left") << ", along "
+                          << in.along << " (" << (g_cell && cl.edgeOn ? "the climber's own" : "the screen's")
+                          << ", into the screen " << into << ", the side's way " << c.tx << " " << c.tz << ")" << std::endl;
         }
         // the cell's door: over it the feet stay above its frame (no step down into the doorway, no letting go there,
         // and sideways onto it only that high)

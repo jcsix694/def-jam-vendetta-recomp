@@ -92,6 +92,10 @@ namespace vendetta_cage
     // (both ends projected as the cage's own points are): sign +1 right, -1 left; false before a picture, or with the
     // place behind the camera.
     bool screenSide(float x, float y, float z, float dx, float dz, float &sign);
+    // How much the way (dx, dz) runs into the screen, by the last picture's camera: |cos| of its angle with the camera's
+    // look on the floor (1 = straight into the screen, a wall along it seen edge on; 0 = straight across); false before
+    // a picture.
+    bool intoScreen(float dx, float dz, float &into);
     // Where the world place (x, y, z) is across the screen, by the last picture's camera: pan -1 the left edge, 0 the
     // middle, +1 the right edge (held there beyond); false before a picture, or with the place behind the camera.
     bool screenPan(float x, float y, float z, float &pan);
