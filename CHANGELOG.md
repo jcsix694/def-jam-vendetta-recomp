@@ -5,6 +5,25 @@ The newest version is at the top.
 
 ---
 
+## 0.8.1
+
+### Fixed
+- **Hell in a Cell: the computer no longer glides out of the ring.** Leaving the ring for the cell's door, it slid
+  sideways or backward while it faced you. It now walks facing the way it goes, and steps into the door and the cell's
+  wall facing them too.
+- **Hell in a Cell: a held opponent stays held at the roof's edge.** A move that swings someone out over the edge or a
+  hole (a Blazin' move, for one) no longer drops them halfway through while you keep playing the move. They go over
+  only at the move's last slam, where they would land.
+
+### Good to know
+- Comes with the mod kit v0.6.0 and the Blender plugin v0.5.0, as 0.8.0 did.
+- To update, press **Update** when the game asks as it starts, or on the settings program's Play page. Your saves,
+  settings, projects, mods and your work in the mod kit stay as they are.
+- **If you have 0.5.1**, its settings program can't update itself: download this version's zip and unzip it over your
+  game folder, replacing the files, then open the settings program.
+- After the update Windows may show "Windows protected your PC" again (the program isn't signed yet): click
+  **More info**, then **Run anyway**.
+
 ## 0.8.0
 
 ### New
