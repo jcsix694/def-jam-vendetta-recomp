@@ -5,6 +5,45 @@ The newest version is at the top.
 
 ---
 
+## 0.8.0
+
+### New
+- **Hell in a Cell.** Pick it in Battle's Choose Match. A cell 20 feet high stands round the ring and the floor. Shake
+  the door until it breaks, then walk through. Climb onto the roof and fight up there: slams break its panels and drop
+  people through into the ring, and you can climb down through a hole. Balance at the edge and get knocked off it.
+  Every arena, both ring shapes, every battle type, and the computer plays it too.
+- **WWF No Mercy's own camera.** The No Mercy camera style is now the camera from WWF No Mercy itself, its wide view
+  brought over from the original game. Wrestle Kingdom 2 is the same camera from a corner. When fighters are on
+  different levels, in a cage or a cell, the camera keeps them all in view.
+- **Nothing hides the fight.** Walls and balconies in the camera's way fade out: in every match on Wrestle Kingdom 2,
+  and in a cell match on the other cameras, which also lose the lights hanging low over the cell's roof.
+- **Two fixes for the original game**, on the settings program's Gameplay page under FIXES. Both are on, and either
+  can be turned off to play as on the PS2. Every wrestler always at their own size, in the fight, the intros and the
+  victories. Each body area's defence used, as the game's data always meant.
+- **New in mods:** walls for arenas; movement sets (a wrestler's own stance, walk, run, block, dodge, pin and ring
+  climbs); hair, tassels and robes that sway; themes that replace the menus' sounds; lights of their own on an
+  original arena's model, and a colour for the cage and the cell in each arena.
+- **Comes with the mod kit v0.6.0** (the Mod kit folder, Settings > Mods > Open the mod kit) and the Blender plugin
+  v0.5.0 (install it again from the kit's Blender plugin page).
+
+### Better
+- **The cage:** its sides only turn see-through when they're in the way, long bars on the floor no longer cut into the
+  picture, the top and the doors are finished, and the close throw into the cage and its reversal play the right
+  animations.
+- **The setup** lets you choose where Microsoft's build tools go when they need installing.
+
+### Fixed
+- A cage or cell match, or a mod's arena, could now and then be lost as the match started, giving a normal match
+  instead.
+
+### Good to know
+- To update, press **Update** when the game asks as it starts, or on the settings program's Play page. Your saves,
+  settings, projects, mods and your work in the mod kit stay as they are.
+- **If you have 0.5.1**, its settings program can't update itself: download this version's zip and unzip it over your
+  game folder, replacing the files, then open the settings program.
+- After the update Windows may show "Windows protected your PC" again (the program isn't signed yet): click
+  **More info**, then **Run anyway**.
+
 ## 0.7.3
 
 ### Fixed
