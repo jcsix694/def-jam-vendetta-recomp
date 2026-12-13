@@ -5,6 +5,25 @@ The newest version is at the top.
 
 ---
 
+## 0.8.2
+
+### Fixed
+- **Hell in a Cell: the computer keeps its eyes on you on its way to the door.** In 0.8.1 it turned to face where it
+  was walking. Now it faces its opponent the whole way, from the ring, the floor inside the cell or outside round the
+  cell. It walks backward when the door is behind it and forward when its opponent is ahead, without its legs walking
+  one way while it moves the other. It still turns to the door to break it.
+
+### Good to know
+- Walking sideways past its opponent, the computer slides a little, as your own wrestler does (the game has no
+  sideways step).
+- Comes with the mod kit v0.6.0 and the Blender plugin v0.5.0, as 0.8.0 did.
+- To update, press **Update** when the game asks as it starts, or on the settings program's Play page. Your saves,
+  settings, projects, mods and your work in the mod kit stay as they are.
+- **If you have 0.5.1**, its settings program can't update itself: download this version's zip and unzip it over your
+  game folder, replacing the files, then open the settings program.
+- After the update Windows may show "Windows protected your PC" again (the program isn't signed yet): click
+  **More info**, then **Run anyway**.
+
 ## 0.8.1
 
 ### Fixed
